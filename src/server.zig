@@ -89,10 +89,13 @@ pub fn serve(io: Io, gpa: Allocator, env: *const std.process.Environ.Map) !void 
 
     const listen = env.get("ZSHARE_LISTEN") orelse "127.0.0.1:8080";
     const address = try Io.net.IpAddress.parseLiteral(listen);
-    switch (address) {
-        .ip4 => |ip| if (ip.bytes[0] != 127) return error.BackendMustListenOnLoopback,
-        .ip6 => |ip| if (!ip.isLoopBack()) return error.BackendMustListenOnLoopback,
-    }
+    const allow_non_loopback = env.get("ZSHARE_ALLOW_NON_LOOPBACK") orelse "0";
+    if (eq(allow_non_loopback, "0")) {
+        switch (address) {
+            .ip4 => |ip| if (ip.bytes[0] != 127) return error.BackendMustListenOnLoopback,
+            .ip6 => |ip| if (!ip.isLoopBack()) return error.BackendMustListenOnLoopback,
+        }
+    } else if (!eq(allow_non_loopback, "1")) return error.InvalidAllowNonLoopback;
     if (address.getPort() == 0) return error.InvalidPort;
 
     var listener = try address.listen(io, .{ .reuse_address = true });

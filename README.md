@@ -33,6 +33,22 @@
 
 ## Quick Start
 
+### Docker
+
+```sh
+docker run -d --name zshare --read-only \
+  -p 127.0.0.1:18080:8080 \
+  -e ZSHARE_URL=http://127.0.0.1:18080 \
+  -v zshare-data:/data \
+  ghcr.io/glassyiris/zshare:latest
+```
+
+Open **http://127.0.0.1:18080/**. `ZSHARE_URL` is the address clients use, including any non-default port. Behind a TLS proxy, set it to the public HTTPS origin and preserve the original `Host`. For the mapping above, proxy to `http://127.0.0.1:18080`. Do not expose this unauthenticated service to the Internet: `-p 18080:8080` publishes on all host interfaces by default, and peers on the same Docker network can reach the backend directly.
+
+The image runs as `65532:65532`. Reuse the named volume to retain shares and comments; if using a bind mount, make it writable by that container user. GitHub Releases publish `linux/amd64` and `linux/arm64` under the release tag; only stable releases update `latest`. Before the first release, or to try local changes, run `docker build -t zshare:local .` and substitute `zshare:local` above.
+
+### From source
+
 Only requires **Zig 0.17.1**, with **zero system C dynamic library dependencies and no `pkg-config`**. During the build, pinned versions of `marked`, `DOMPurify`, and `highlight.js` are automatically fetched and embedded into a single binary.
 
 ```sh
@@ -115,8 +131,9 @@ zshare/
 | `ZSHARE_URL` | `http://localhost:8080` | External main-site origin accessed by users and agents |
 | `ZSHARE_CA_FILE` | System trust store | Trusted PEM CA certificate for CLI access over private HTTPS |
 | `ZSHARE_CONTENT_URL` | Empty | Optional dedicated content origin; when empty, content is served under the main site's `/raw` prefix with a sandbox CSP |
-| `ZSHARE_LISTEN` | `127.0.0.1:8080` | Backend loopback listen address and port |
-| `ZSHARE_DATA_DIR` | `./data` | Persistent data directory (exclusively writable by the service account) |
+| `ZSHARE_LISTEN` | `127.0.0.1:8080` (image: `0.0.0.0:8080`) | Backend listen address and port |
+| `ZSHARE_ALLOW_NON_LOOPBACK` | `0` (image: `1`) | `1` permits a non-loopback listener; `0` restricts it to loopback. Other values are rejected. |
+| `ZSHARE_DATA_DIR` | `./data` (image: `/data`) | Persistent data directory (exclusively writable by the service account) |
 
 - Expiring shares (10 min / 1 hour / 1 day / 1 week / 30 days / 1 year / permanent) return `404` across all views, downloads, content assets, and comment APIs once expired; expired data is automatically cleaned up on startup and every 5 minutes in the background.
 - No extra domain required by default: content is served through `/raw/<date>/<uuid>/...` on the main site with a `sandbox allow-scripts` CSP (opaque origin, unable to call main-site APIs or read main-site pages). For stronger isolation, configure `ZSHARE_CONTENT_URL` on a separate host.

@@ -33,6 +33,22 @@
 
 ## 快速开始
 
+### Docker
+
+```sh
+docker run -d --name zshare --read-only \
+  -p 127.0.0.1:18080:8080 \
+  -e ZSHARE_URL=http://127.0.0.1:18080 \
+  -v zshare-data:/data \
+  ghcr.io/glassyiris/zshare:latest
+```
+
+打开 **http://127.0.0.1:18080/**。`ZSHARE_URL` 填客户端实际访问的地址，含非默认端口。使用 TLS 反代时，改填对外的 HTTPS origin，反代保留原始 `Host`；按上例映射，反代上游为 `http://127.0.0.1:18080`。服务没有登录鉴权，不要直接暴露公网：`-p 18080:8080` 默认发布到宿主机所有接口，同一 Docker 网络的其他容器也可以直连后端。
+
+镜像以 `65532:65532` 运行。重建容器时复用命名卷即可保留分享和评论；绑定宿主机目录时须确保容器用户可写。GitHub Release 按发布标签提供 `linux/amd64` 和 `linux/arm64` 镜像，仅正式版更新 `latest`。首次发布前或试用本地改动时，先运行 `docker build -t zshare:local .`，将示例镜像名换成 `zshare:local`。
+
+### 从源码构建
+
 仅需 **Zig 0.17.1**，**零系统 C 动态库依赖、无需 `pkg-config`**。构建时自动拉取锁定版本的 `marked`、`DOMPurify` 与 `highlight.js` 并全部嵌入单二进制。
 
 ```sh
@@ -115,8 +131,9 @@ zshare/
 | `ZSHARE_URL` | `http://localhost:8080` | 人员与 Agent 访问的主站外部 origin |
 | `ZSHARE_CA_FILE` | 系统证书库 | CLI 访问私有 HTTPS 时的受信任 PEM CA 证书 |
 | `ZSHARE_CONTENT_URL` | 空 | 可选独立内容 origin；留空时内容走主站 `/raw` 前缀并带 sandbox CSP |
-| `ZSHARE_LISTEN` | `127.0.0.1:8080` | 后端回环监听地址与端口 |
-| `ZSHARE_DATA_DIR` | `./data` | 持久化数据目录（由服务账号独占写入） |
+| `ZSHARE_LISTEN` | `127.0.0.1:8080`（镜像：`0.0.0.0:8080`） | 后端监听地址与端口 |
+| `ZSHARE_ALLOW_NON_LOOPBACK` | `0`（镜像：`1`） | `1` 允许监听非回环地址；`0` 仅允许回环；其他值拒绝启动 |
+| `ZSHARE_DATA_DIR` | `./data`（镜像：`/data`） | 持久化数据目录（由服务账号独占写入） |
 
 - 限时分享（10 分钟 / 1 小时 / 1 天 / 1 周 / 30 天 / 1 年 / 永久）到期后所有视图、下载、内容资源与评论 API 均返回 `404`；服务启动时及每 5 分钟后台自动清理过期数据。
 - 默认无需额外域名：内容通过主站 `/raw/<日期>/<UUID>/...` 提供并附带 `sandbox allow-scripts` CSP（不透明 origin，无法调用主站 API 或读取主站页面）。如需更强隔离，可另设不同 host 的 `ZSHARE_CONTENT_URL`。
