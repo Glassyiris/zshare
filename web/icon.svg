@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="zbg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#b5532b"/>
+      <stop offset="100%" stop-color="#843517"/>
+    </linearGradient>
+    <linearGradient id="zfold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#dfd6c8"/>
+      <stop offset="100%" stop-color="#cfc3b0"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#zbg)"/>
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="14.25" fill="none" stroke="#fffdf9" stroke-opacity="0.14" stroke-width="1.5"/>
+  <path d="M16.5 16H30.5V22.2H16.5A1.2 1.2 0 0 1 15.3 21V17.2A1.2 1.2 0 0 1 16.5 16Z" fill="#fdfcf9"/>
+  <path d="M30.5 16L36.7 22.2H30.5Z" fill="url(#zfold)"/>
+  <path d="M35 16H49V30L44.2 25.2L27.4 42H47A1.2 1.2 0 0 1 48.2 43.2V47A1.2 1.2 0 0 1 47 48.2H16.5A1.2 1.2 0 0 1 15.3 47V44.8L39.8 20.8Z" fill="#fdfcf9"/>
+</svg>
