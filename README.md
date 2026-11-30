@@ -1,125 +1,126 @@
 <div align="center">
   <img src="./web/icon.svg" width="84" height="84" alt="zshare">
   <h1>zshare</h1>
-  <p><strong>轻量级内网文件、代码与报告分享工作台</strong></p>
-  <p>纯 Zig 0.17.1 单二进制 · 零 C 依赖 · 零 CDN · 严格 CSP · 划选行/段落协作评论</p>
+  <p><strong>Lightweight intranet workbench for sharing files, code, and reports</strong></p>
+  <p>Pure Zig 0.17.1 single binary · Zero C dependencies · Zero CDN · Strict CSP · Inline line &amp; text review comments</p>
   <p>
-    <a href="#快速开始">快速开始</a> ·
-    <a href="#核心特性">核心特性</a> ·
-    <a href="#快捷键">快捷键</a> ·
-    <a href="#内网部署">内网部署</a> ·
+    <a href="#quick-start">Quick Start</a> ·
+    <a href="#key-features">Key Features</a> ·
+    <a href="#keyboard-shortcuts">Shortcuts</a> ·
+    <a href="#intranet-deployment">Deployment</a> ·
     <a href="#http-api">HTTP API</a>
   </p>
+  <p>English · <a href="./README_CN.md">简体中文</a></p>
 </div>
 
 ---
 
 > [!IMPORTANT]
-> `zshare` 面向受控内网设计：无需登录、不要求上传密钥、不提供全站分享列表。**能访问服务且知道完整链接的人即可阅读与评论，请勿上传密钥、Token 或敏感凭据。**
+> `zshare` is designed for controlled intranets: no login, no upload token, and no site-wide share listing. **Anyone who can reach the service and knows the full link can view and comment. Do not upload secrets, tokens, or sensitive credentials.**
 
-## 核心特性
+## Key Features
 
-| 场景 | 能力 |
+| Scenario | Capabilities |
 | --- | --- |
-| **首页工作台** | 支持在线粘贴 Markdown / 代码 / 纯文本 / HTML（自动识别格式、`Ctrl/⌘ + Enter` 发布）与整页拖拽上传单文件或 `.zip` / `.tar` / `.tar.gz` 归档 |
-| **暖白纸面 & 深色主题** | 默认暖白纸面阅读质感，一键切换暖炭深色模式（`t`），统一同心圆角与无干扰排版 |
-| **Markdown 报告** | 客户端 `marked` + `DOMPurify` 安全清洗渲染；支持 GFM 表格、任务列表、脚注、Admonition 提示块、代码高亮与复制、目录大纲、宽屏、字号切换、演示模式与图片灯箱 |
-| **源码预览** | 内置 `highlight.js`（含 Zig、Dockerfile 等），支持无缝行号槽、`Wrap` 换行、`Copy code`、拖选多行或 `Shift + 点击` 生成 `#L10-L25` 锚点链接 |
-| **CSV / TSV 表格** | RFC 4180 完整解析，支持固定表头与行号列、点击表头按数值/文本排序、实时过滤（`/`）、单元格换行切换、一键复制为 TSV、分片加载大表及 `Preview / Source` 切换 |
-| **图片工作台** | 支持 PNG / JPEG / GIF / SVG / WebP / AVIF / ICO / BMP，自动展示分辨率与体积，支持棋盘格 / 纸面 / 暗色背景与 `Fit` / `100%` 缩放 |
-| **目录与 HTML 报告** | 目录页支持即时过滤（`/`）并内联渲染 `README.md`；HTML 全屏沉浸预览，同分享相对资源正常加载且受沙箱 CSP 隔离 |
-| **划选评论与协作** | 类 Google Docs 体验：划选文字或代码多行后在右侧锚定添加评论，他人打开直接垂直对齐渲染，无评论时正文居中；HTML 报告评论抽屉默认半透明、悬停变实；支持回复、解决/重开、作者删除校验与昵称本地记忆 |
+| **Home Workbench** | Online paste for Markdown / code / plain text / HTML (auto-detects format, `Ctrl/⌘ + Enter` to publish) and full-page drag-and-drop upload for single files or `.zip` / `.tar` / `.tar.gz` archives |
+| **Warm Paper & Dark Theme** | Warm-paper reading surface by default with one-key toggle to warm charcoal dark mode (`t`), unified concentric radii, and distraction-free typography |
+| **Markdown Reports** | Client-side sanitized rendering with `marked` + `DOMPurify`; supports GFM tables, task lists, footnotes, admonitions, syntax highlighting with copy buttons, table of contents outline, wide view, font size controls, presentation mode, and image lightbox |
+| **Source Code Preview** | Built-in `highlight.js` (including Zig, Dockerfile, and more) with a seamless line-number gutter, `Wrap` toggle, `Copy code`, and drag-select or `Shift + Click` to generate `#L10-L25` anchor links |
+| **CSV / TSV Tables** | Full RFC 4180 parsing with sticky headers and row numbers, click-to-sort (numeric/text), live filtering (`/`), cell wrapping toggle, one-click copy as TSV, chunked loading for large tables, and `Preview / Source` switching |
+| **Image Workbench** | Supports PNG / JPEG / GIF / SVG / WebP / AVIF / ICO / BMP, automatically displays dimensions and file size, with checkerboard / paper / dark backgrounds and `Fit` / `100%` zoom |
+| **Directories & HTML Reports** | Directory view supports instant filtering (`/`) and inline `README.md` rendering; fullscreen immersive HTML preview with same-share relative assets loaded normally under a sandboxed CSP |
+| **Inline Comments & Collaboration** | Google Docs-like experience: highlight text or multiple code lines to anchor a comment on the right; viewers see comments vertically aligned while uncommented pages stay centered; the HTML report comment drawer defaults to semi-transparent and becomes solid on hover; supports replies, resolve/reopen, author deletion verification, and local nickname persistence |
 
-## 快速开始
+## Quick Start
 
-仅需 **Zig 0.17.1**，**零系统 C 动态库依赖、无需 `pkg-config`**。构建时自动拉取锁定版本的 `marked`、`DOMPurify` 与 `highlight.js` 并全部嵌入单二进制。
+Only requires **Zig 0.17.1**, with **zero system C dynamic library dependencies and no `pkg-config`**. During the build, pinned versions of `marked`, `DOMPurify`, and `highlight.js` are automatically fetched and embedded into a single binary.
 
 ```sh
-# 1. 编译与测试
+# 1. Build and test
 zig build -Doptimize=ReleaseSafe
 zig build test
 
-# 2. 启动服务（默认监听 127.0.0.1:8080）
+# 2. Start the server (listens on 127.0.0.1:8080 by default)
 ./zig-out/bin/zshare serve
 
-# 3. 浏览器打开 http://localhost:8080/，或通过 CLI 发布
-./zig-out/bin/zshare publish --name '巡检报告' ./report.md
-./zig-out/bin/zshare publish --name '交互报告' --entry index.html ./dist
-./zig-out/bin/zshare publish --name '归档报告' ./report.zip
+# 3. Open http://localhost:8080/ in a browser, or publish via CLI
+./zig-out/bin/zshare publish --name 'Inspection Report' ./report.md
+./zig-out/bin/zshare publish --name 'Interactive Report' --entry index.html ./dist
+./zig-out/bin/zshare publish --name 'Archive Report' ./report.zip
 ```
 
-**交叉编译到内网 Linux（零外部动态库依赖）：**
+**Cross-compile for intranet Linux (zero external dynamic library dependencies):**
 
 ```sh
 zig build -Dtarget=x86_64-linux-musl -Doptimize=ReleaseSafe
 ```
 
 > [!TIP]
-> 分发二进制时可一并附带 `zig-out/share/licenses/zshare/` 下的第三方开源协议文件。
+> When distributing the binary, you can include the third-party open-source license files located under `zig-out/share/licenses/zshare/`.
 
-### 发布行为说明
+### Publishing Behavior
 
-- 发布成功后 stdout 输出一行 JSON：`url` 为分享目录，`entry_url` 为入口文件。
-- 默认入口优先级：显式 `--entry` → 根目录 `index.html` → 根目录 `README.md` → 唯一文件 → 分享目录（显式入口不存在时整个上传失败）。
-- 落盘结构为 `YYYY-MM-DD/UUID/分享名/文件相对路径`（日期取服务端 UTC）；限时到期标记（`.expires:at`）与评论日志（`.comments:v1.jsonl`）存放于同 UUID 目录下，随过期清理自动删除。
+- On success, stdout outputs a single line of JSON: `url` is the share directory, and `entry_url` is the entry file.
+- Default entry priority: explicit `--entry` → root `index.html` → root `README.md` → the sole file → share directory (if an explicit entry does not exist, the entire upload fails).
+- On-disk layout is `YYYY-MM-DD/UUID/<share-name>/<relative-path>` (date uses server UTC). Expiration markers (`.expires:at`) and comment logs (`.comments:v1.jsonl`) are stored in the same UUID directory and automatically removed during expiration cleanup.
 
-## 快捷键
+## Keyboard Shortcuts
 
-| 按键 | 功能 |
+| Key | Action |
 | --- | --- |
-| `[` / `b` | 展开或收起文件侧栏 |
-| `m` | 打开或关闭评论面板（划选后按 `m` 直接添加评论） |
-| `t` | 切换暖白纸面 / 暖炭深色主题 |
-| `w` | 切换宽屏模式（Markdown）或自动换行（代码） |
-| `f` | 进入 / 退出 Markdown 演示模式 |
-| `c` | 复制当前分享链接 |
-| `/` | 目录页 / CSV 表格快速过滤 |
-| `Shift + 点击` | 代码页选中行范围并生成锚点 |
-| `?` / `Esc` | 打开快捷键面板 / 关闭当前浮层 |
+| `[` / `b` | Expand or collapse the file sidebar |
+| `m` | Open or close the comments panel (press `m` after selecting text/lines to add a comment directly) |
+| `t` | Toggle warm paper / warm charcoal dark theme |
+| `w` | Toggle wide mode (Markdown) or word wrap (code) |
+| `f` | Enter / exit Markdown presentation mode |
+| `c` | Copy the current share link |
+| `/` | Quick filter in directory view / CSV table |
+| `Shift + Click` | Select a line range and generate an anchor in code view |
+| `?` / `Esc` | Open the shortcuts panel / close the active overlay |
 
-## 项目结构
+## Project Structure
 
 ```text
 zshare/
-├── build.zig             # Zig 构建脚本，将 web/ 与第三方锁定静态资源嵌入二进制
-├── build.zig.zon         # 依赖清单与哈希锁定
-├── src/                  # 纯 Zig 后端
-│   ├── main.zig          # CLI 入口（serve / publish）
-│   ├── server.zig        # HTTP 路由、上传、静态资源与评论 API
-│   ├── view.zig          # 视图层入口、静态资源与 CSP 响应分发
-│   ├── view/             # 视图子模块（types / html / directory / page）
-│   ├── comments.zig      # 追加写 JSONL 评论存储、归属哈希校验与状态折叠
-│   ├── upload.zig        # 纯 Zig 流式解包（zip / tar / tar.gz）与路径校验
-│   ├── retention.zig     # 有效期解析与后台定时清理
-│   ├── paths.zig         # 路径安全校验与 URL 编解码
-│   └── protocol.zig      # 请求头、MIME 与 Origin 解析
-└── web/                  # 前端静态资源（零框架、无构建步骤）
-    ├── icon.svg          # 品牌矢量图标与 Favicon
-    ├── pages/            # 首页工作台（paste.html）
-    ├── styles/           # 暖白纸面 / 暖炭深色样式表（view.css）
-    └── scripts/          # 主题、视图交互、评论引擎、粘贴上传脚本
+├── build.zig             # Zig build script embedding web/ and pinned third-party static assets
+├── build.zig.zon         # Dependency manifest and hash pinning
+├── src/                  # Pure Zig backend
+│   ├── main.zig          # CLI entry point (serve / publish)
+│   ├── server.zig        # HTTP routing, uploads, static assets, and comments API
+│   ├── view.zig          # View layer entry, static assets, and CSP response dispatch
+│   ├── view/             # View submodules (types / html / directory / page)
+│   ├── comments.zig      # Append-only JSONL comment store, ownership hash checks, and state folding
+│   ├── upload.zig        # Pure Zig streaming extraction (zip / tar / tar.gz) and path validation
+│   ├── retention.zig     # Expiration parsing and periodic background cleanup
+│   ├── paths.zig         # Path safety validation and URL encoding/decoding
+│   └── protocol.zig      # Request headers, MIME detection, and Origin parsing
+└── web/                  # Frontend static assets (zero frameworks, no build step)
+    ├── icon.svg          # Brand vector icon and favicon
+    ├── pages/            # Home workbench (paste.html)
+    ├── styles/           # Warm paper / warm charcoal dark stylesheet (view.css)
+    └── scripts/          # Theme, viewer interactions, comment engine, and paste/upload scripts
 ```
 
-## 安全模型与限制
+## Security Model & Limits
 
-- **预览上限**：Markdown 与文本源码预览上限 `2 MiB`（超过 `256 KiB` 或含超长行降级纯文本，超过 `10,000` 行不生成行号）；下载（`?download=1`）始终返回原始字节。
-- **沙箱与 CSP**：全屏 HTML 预览按原文档流式提供，外部 CDN、跨域 API、表单提交与顶层跳转受沙箱 CSP 限制；Markdown 仅允许同分享相对路径图片与 `data:` URI，外链图片会被拦截。浏览器沙箱并非网络防火墙，请勿将不可信 HTML 当作可安全运行的程序。
-- **归档安全**：自动解包 `.zip`（Store / Deflate）、`.tar`、`.tar.gz`、`.tgz`（单 gzip 成员），不递归解包内部归档，拒绝符号链接、特殊文件、越界路径与重名条目。单次上传上限 `128 MiB`，解包上限 `512 MiB` 与 `10,000` 条目，相对路径最多 `32` 层、`1,023` UTF-8 字节。
-- **评论鉴权与轮询**：浏览器首次自动生成本地密钥并通过 `X-Zshare-Client-Secret` 提交，服务端仅持久化其 SHA-256 哈希用于作者删除校验；昵称保存于浏览器 `localStorage` 跨分享复用；面板打开时通过 `?since=<seq>` 增量拉取（无变更返回 `204` 并指数退避）。
+- **Preview limits**: Markdown and text source previews are capped at `2 MiB` (files over `256 KiB` or containing overly long lines fall back to plain text; files over `10,000` lines omit line numbers). Downloads (`?download=1`) always return the raw bytes.
+- **Sandboxing & CSP**: Fullscreen HTML previews are streamed as-is, while external CDNs, cross-origin APIs, form submissions, and top-level navigation are restricted by a sandboxed CSP. Markdown only allows same-share relative images and `data:` URIs; external images are blocked. Browser sandboxing is not a network firewall—do not treat untrusted HTML as safe executable code.
+- **Archive safety**: Automatically extracts `.zip` (Store / Deflate), `.tar`, `.tar.gz`, and `.tgz` (single gzip member) without recursively extracting nested archives, and rejects symlinks, special files, path traversal, and duplicate entries. Single uploads are capped at `128 MiB`; extraction is capped at `512 MiB` and `10,000` entries; relative paths may be at most `32` levels deep and `1,023` UTF-8 bytes.
+- **Comment auth & polling**: On first use, the browser automatically generates a local secret and sends it via `X-Zshare-Client-Secret`; the server persists only its SHA-256 hash to verify author deletions. Nicknames are stored in browser `localStorage` and reused across shares. While the panel is open, updates are polled incrementally via `?since=<seq>` (returns `204` with exponential backoff when unchanged).
 
-## 内网部署
+## Intranet Deployment
 
-| 环境变量 | 默认值 | 用途 |
+| Environment Variable | Default | Purpose |
 | --- | --- | --- |
-| `ZSHARE_URL` | `http://localhost:8080` | 人员与 Agent 访问的主站外部 origin |
-| `ZSHARE_CA_FILE` | 系统证书库 | CLI 访问私有 HTTPS 时的受信任 PEM CA 证书 |
-| `ZSHARE_CONTENT_URL` | 空 | 可选独立内容 origin；留空时内容走主站 `/raw` 前缀并带 sandbox CSP |
-| `ZSHARE_LISTEN` | `127.0.0.1:8080` | 后端回环监听地址与端口 |
-| `ZSHARE_DATA_DIR` | `./data` | 持久化数据目录（由服务账号独占写入） |
+| `ZSHARE_URL` | `http://localhost:8080` | External main-site origin accessed by users and agents |
+| `ZSHARE_CA_FILE` | System trust store | Trusted PEM CA certificate for CLI access over private HTTPS |
+| `ZSHARE_CONTENT_URL` | Empty | Optional dedicated content origin; when empty, content is served under the main site's `/raw` prefix with a sandbox CSP |
+| `ZSHARE_LISTEN` | `127.0.0.1:8080` | Backend loopback listen address and port |
+| `ZSHARE_DATA_DIR` | `./data` | Persistent data directory (exclusively writable by the service account) |
 
-- 限时分享（10 分钟 / 1 小时 / 1 天 / 1 周 / 30 天 / 1 年 / 永久）到期后所有视图、下载、内容资源与评论 API 均返回 `404`；服务启动时及每 5 分钟后台自动清理过期数据。
-- 默认无需额外域名：内容通过主站 `/raw/<日期>/<UUID>/...` 提供并附带 `sandbox allow-scripts` CSP（不透明 origin，无法调用主站 API 或读取主站页面）。如需更强隔离，可另设不同 host 的 `ZSHARE_CONTENT_URL`。
-- NGINX 反代参考（由 NGINX 终止 TLS 并处理 `100 Continue`，不转发 Cookie 与 `Expect`）：
+- Expiring shares (10 min / 1 hour / 1 day / 1 week / 30 days / 1 year / permanent) return `404` across all views, downloads, content assets, and comment APIs once expired; expired data is automatically cleaned up on startup and every 5 minutes in the background.
+- No extra domain required by default: content is served through `/raw/<date>/<uuid>/...` on the main site with a `sandbox allow-scripts` CSP (opaque origin, unable to call main-site APIs or read main-site pages). For stronger isolation, configure `ZSHARE_CONTENT_URL` on a separate host.
+- NGINX reverse proxy reference (NGINX terminates TLS and handles `100 Continue`, without forwarding `Cookie` or `Expect`):
 
 ```nginx
 location / {
@@ -140,27 +141,27 @@ location / {
 
 ## HTTP API
 
-### 发布分享
+### Publish a Share
 
-`POST /api/v1/shares`（仅主站可用）。请求头包含 `X-Zshare-Name`，可选 `X-Zshare-Entry` 和 `X-Zshare-Expires-In`（十进制秒数，`0`–`31536000`，省略或 `0` 为永久）。请求体直接发送原始字节，不用 multipart：
+`POST /api/v1/shares` (main site only). Include `X-Zshare-Name`, and optionally `X-Zshare-Entry` and `X-Zshare-Expires-In` (decimal seconds, `0`–`31536000`; omitted or `0` means permanent). Send raw bytes directly in the request body without multipart encoding:
 
-| `Content-Type` | 请求体 |
+| `Content-Type` | Request Body |
 | --- | --- |
-| `application/octet-stream` | 单文件，必须提供 `X-Zshare-Filename` |
-| `application/zip` | ZIP 归档 |
-| `application/x-tar` | TAR 归档（CLI 上传目录使用此类型） |
-| `application/gzip` | TAR.GZ 归档 |
+| `application/octet-stream` | Single file; `X-Zshare-Filename` is required |
+| `application/zip` | ZIP archive |
+| `application/x-tar` | TAR archive (used by the CLI when uploading directories) |
+| `application/gzip` | TAR.GZ archive |
 
-成功返回 `201` 与 `{"url":"…","entry_url":"…"}`。浏览器可在主站通过 `?view=source` 查看源码、通过 `?download=1` 下载原件。
+Returns `201` with `{"url":"…","entry_url":"…"}` on success. In the browser, append `?view=source` on the main site to view raw source, or `?download=1` to download the original file.
 
-### 评论协作
+### Comments & Collaboration
 
-基路径：`/api/v1/shares/<date>/<uuid>/<name>/comments`（仅主站同源可用；写请求需携带 `Content-Type: application/json` 与 `X-Zshare-Client-Secret`）：
+Base path: `/api/v1/shares/<date>/<uuid>/<name>/comments` (same-origin main site only; write requests must include `Content-Type: application/json` and `X-Zshare-Client-Secret`):
 
-| 方法与路径 | 说明 |
+| Method & Path | Description |
 | --- | --- |
-| `GET .../comments?file=<rel>[&since=<seq>]` | 读取文件评论与最新 `seq`；无变更返回 `204` |
-| `POST .../comments` | 创建评论线程（支持 `general`、`text` 划词、`lines` 行范围锚点），返回 `201` |
-| `POST .../comments/<thread_id>/replies` | 回复评论线程，返回 `201` |
-| `PATCH .../comments/<thread_id>` | 标记解决或重新打开（`{"resolved": true\|false}`） |
-| `DELETE .../comments/<thread_id>/<item_id>` | 删除本人发布的评论或线程（校验 `X-Zshare-Client-Secret` 哈希） |
+| `GET .../comments?file=<rel>[&since=<seq>]` | Fetch file comments and latest `seq`; returns `204` if unchanged |
+| `POST .../comments` | Create a comment thread (supports `general`, `text` highlight, and `lines` range anchors); returns `201` |
+| `POST .../comments/<thread_id>/replies` | Reply to a comment thread; returns `201` |
+| `PATCH .../comments/<thread_id>` | Mark as resolved or reopen (`{"resolved": true\|false}`) |
+| `DELETE .../comments/<thread_id>/<item_id>` | Delete a comment or thread authored by the caller (verified via `X-Zshare-Client-Secret` hash) |
