@@ -45,7 +45,9 @@ docker run -d --name zshare --read-only \
 
 Open **http://127.0.0.1:18080/**. `ZSHARE_URL` is the address clients use, including any non-default port. Behind a TLS proxy, set it to the public HTTPS origin and preserve the original `Host`. For the mapping above, proxy to `http://127.0.0.1:18080`. Do not expose this unauthenticated service to the Internet: `-p 18080:8080` publishes on all host interfaces by default, and peers on the same Docker network can reach the backend directly.
 
-The image runs as `65532:65532`. Reuse the named volume to retain shares and comments; if using a bind mount, make it writable by that container user. GitHub Releases publish `linux/amd64` and `linux/arm64` under the release tag; only stable releases update `latest`. Before the first release, or to try local changes, run `docker build -t zshare:local .` and substitute `zshare:local` above.
+The image runs as `65532:65532`. Reuse the named volume to retain shares and comments; if using a bind mount, make it writable by that container user.
+
+Only pushing a new `v*` Git tag builds and publishes the `linux/amd64` and `linux/arm64` images. The image tag matches the Git tag: `v0.0.1.beta.1` publishes only `:v0.0.1.beta.1`; a stable tag such as `v1.2.3` also updates `:latest`. Before the first stable tag, use a published prerelease tag or build locally with `docker build -t zshare:local .` and substitute `zshare:local` above.
 
 ### From source
 

@@ -1,9 +1,8 @@
 name: Container
 
 on:
-    pull_request:
-    release:
-        types: [published]
+    push:
+        tags: ['v*']
 
 permissions:
     contents: read
@@ -14,6 +13,7 @@ defaults:
 
 jobs:
     smoke:
+        if: github.event.created && !github.event.deleted
         strategy:
             fail-fast: false
             matrix:
@@ -37,11 +37,8 @@ jobs:
                   image_id=$(docker image inspect --format '{{.Id}}' zshare:smoke)
                   test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image_id")" = "linux/$ARCH"
                   bash tests/container-smoke.sh "$image_id"
-                  if [[ $GITHUB_EVENT_NAME == release ]]; then
-                    docker image save --output "$RUNNER_TEMP/$ARCH.tar" "$image_id"
-                  fi
+                  docker image save --output "$RUNNER_TEMP/$ARCH.tar" "$image_id"
             - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-              if: github.event_name == 'release'
               with:
                   name: smoke-${{ matrix.arch }}
                   path: ${{ runner.temp }}/${{ matrix.arch }}.tar
@@ -49,7 +46,6 @@ jobs:
                   overwrite: true
 
     publish:
-        if: github.event_name == 'release'
         needs: smoke
         runs-on: ubuntu-24.04
         permissions:
@@ -63,12 +59,11 @@ jobs:
             - name: Publish tested images to GHCR
               env:
                   GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-                  VERSION: ${{ github.event.release.tag_name }}
-                  PRERELEASE: ${{ github.event.release.prerelease }}
+                  VERSION: ${{ github.ref_name }}
                   LC_ALL: C
               run: |
-                  if [[ ! $VERSION =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ || $VERSION == latest ]]; then
-                    printf 'Release tag is not a valid, non-reserved container tag: %q\n' "$VERSION" >&2
+                  if [[ ! $VERSION =~ ^v[A-Za-z0-9_.-]{0,127}$ ]]; then
+                    printf 'Invalid container version tag: %q\n' "$VERSION" >&2
                     exit 1
                   fi
 
@@ -82,6 +77,6 @@ jobs:
                   printf '%s\n' "$GHCR_TOKEN" | podman login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
                   digest_file="$RUNNER_TEMP/zshare.digest"
                   podman manifest push --all --format oci --digestfile "$digest_file" "$manifest" "docker://$image:$VERSION"
-                  if [[ $PRERELEASE == false ]]; then
+                  if [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
                     skopeo copy --all --preserve-digests "docker://$image@$(<"$digest_file")" "docker://$image:latest"
                   fi
