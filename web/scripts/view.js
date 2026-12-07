@@ -206,6 +206,7 @@
 
   // ---------- Code / Source Renderer ----------
   const source = document.querySelector('.source');
+  const rawSourceText = source?.querySelector('code')?.textContent ?? null;
   if (source) renderSource(source);
 
   function renderSource(pre) {
@@ -460,10 +461,15 @@
     return html;
   }
 
-  function renderMarkdown(target, rawMarkdown) {
+  function renderMarkdownInto(target, rawMarkdown, opts = {}) {
+    if (!window.marked || !window.DOMPurify) {
+      target.textContent = rawMarkdown;
+      return;
+    }
     const html = parseMarkdownWithFootnotes(rawMarkdown);
-    const raw = new URL(target.dataset.rawUrl);
-    const prefix = target.dataset.sharePrefix;
+    const rawUrl = opts.rawUrl || target.dataset.rawUrl || location.href;
+    const prefix = opts.sharePrefix || target.dataset.sharePrefix || '/';
+    const raw = new URL(rawUrl, location.href);
     const rawPrefix = raw.pathname.startsWith(`/raw${prefix}`) ? `/raw${prefix}` : prefix;
     const fragment = window.DOMPurify.sanitize(html, {
       RETURN_DOM_FRAGMENT: true,
@@ -585,6 +591,10 @@
       pre.replaceWith(wrapper);
       wrapper.append(head, pre);
     }
+  }
+
+  function renderMarkdown(target, rawMarkdown) {
+    renderMarkdownInto(target, rawMarkdown);
 
     // Reading time (handles both CJK characters and space-delimited words).
     const rt = document.getElementById('reading-time');
@@ -771,16 +781,30 @@
     return Number.isFinite(n) ? n : null;
   }
 
-  if (csvStage && csvInput) {
-    const rawCsv = csvInput.value;
-    let delim = csvStage.dataset.delim === 'tab' ? '\t' : ',';
+  function serializeDelimited(rows, delim) {
+    const needsQuote = val => val.includes(delim) || val.includes('"') || val.includes('\n') || val.includes('\r');
+    const encodeCell = val => {
+      const s = String(val ?? '');
+      return needsQuote(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    return rows.map(r => r.map(encodeCell).join(delim)).join('\n') + (rows.length ? '\n' : '');
+  }
+
+  function detectDelimiter(rawText, defaultDelim) {
+    let delim = defaultDelim === 'tab' ? '\t' : ',';
     if (delim === ',') {
-      const firstLine = rawCsv.split(/\r?\n/, 1)[0] || '';
+      const firstLine = rawText.split(/\r?\n/, 1)[0] || '';
       if (!firstLine.includes(',')) {
         if (firstLine.includes('\t')) delim = '\t';
         else if (firstLine.includes(';')) delim = ';';
       }
     }
+    return delim;
+  }
+
+  if (csvStage && csvInput) {
+    const rawCsv = csvInput.value;
+    const delim = detectDelimiter(rawCsv, csvStage.dataset.delim);
 
     const parsed = parseDelimited(rawCsv, delim);
     if (parsed.length === 0) {
@@ -1004,6 +1028,15 @@
     }
   }
 
+  window.__zshareView = {
+    rawSourceText,
+    renderMarkdownInto,
+    parseDelimited,
+    serializeDelimited,
+    detectDelimiter,
+    parseNumericValue,
+  };
+
   // ---------- Keyboard Shortcuts ----------
   document.addEventListener('keydown', event => {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -1020,6 +1053,9 @@
     if ((event.key === '[' || event.key === 'b') && sidebar) {
       event.preventDefault();
       sidebar.togglePopover();
+    } else if (event.key === 'e' && window.__zshareEditor?.isEditable) {
+      event.preventDefault();
+      window.__zshareEditor.open();
     } else if (event.key === 't') {
       event.preventDefault();
       handleThemeToggle();

@@ -3,6 +3,7 @@ const Io = std.Io;
 
 const paths = @import("paths.zig");
 const protocol = @import("protocol.zig");
+const retention = @import("retention.zig");
 const server = @import("server.zig");
 const upload = @import("upload.zig");
 
@@ -11,9 +12,11 @@ const log = std.log.scoped(.cli);
 const usage =
     \\Usage:
     \\  zshare serve
-    \\  zshare publish --name NAME [--entry RELATIVE_PATH] [--] PATH
+    \\  zshare publish --name NAME [--entry RELATIVE_PATH] [--expires-in SECONDS] [--owner-only] [--] PATH
+    \\  zshare update [--entry RELATIVE_PATH] [--token TOKEN] [--] SHARE_URL PATH
     \\
     \\Set ZSHARE_URL; optionally set ZSHARE_CONTENT_URL to isolate shared files on another origin.
+    \\For owner-only updates via CLI, pass --token or set ZSHARE_EDIT_TOKEN.
     \\For a private HTTPS CA, set ZSHARE_CA_FILE to its PEM certificate.
     \\
 ;
@@ -43,6 +46,7 @@ fn run(init: std.process.Init) !void {
         return server.serve(init.io, arena, env);
     }
     if (eq(args[1], "publish")) return publish(init.io, arena, env, args[2..]);
+    if (eq(args[1], "update")) return update(init.io, arena, env, args[2..]);
     return error.Usage;
 }
 
@@ -58,6 +62,8 @@ fn print(io: Io, bytes: []const u8) !void {
 fn publish(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, args: []const [:0]const u8) !void {
     var name: ?[]const u8 = null;
     var entry: ?[]const u8 = null;
+    var expires_in: ?[]const u8 = null;
+    var owner_only = false;
     var input: ?[]const u8 = null;
     var options = true;
     var i: usize = 0;
@@ -65,8 +71,10 @@ fn publish(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, 
         const arg = args[i];
         if (options and eq(arg, "--")) {
             options = false;
-        } else if (options and (eq(arg, "--name") or eq(arg, "--entry"))) {
-            const dest = if (eq(arg, "--name")) &name else &entry;
+        } else if (options and eq(arg, "--owner-only")) {
+            owner_only = true;
+        } else if (options and (eq(arg, "--name") or eq(arg, "--entry") or eq(arg, "--expires-in"))) {
+            const dest = if (eq(arg, "--name")) &name else if (eq(arg, "--entry")) &entry else &expires_in;
             i += 1;
             if (dest.* != null or i == args.len) return error.Usage;
             dest.* = args[i];
@@ -79,8 +87,111 @@ fn publish(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, 
     const path = input orelse return error.Usage;
     if (!paths.segmentValid(share_name)) return error.InvalidShareName;
     if (entry) |relative| if (!paths.relativeValid(relative)) return error.InvalidEntryPath;
+    if (expires_in) |exp| _ = retention.parseSeconds(exp) catch return error.InvalidExpiration;
+
     const origin = try protocol.Origin.parse(gpa, env.get("ZSHARE_URL") orelse "http://localhost:8080");
     const uri = try std.Uri.parse(try std.fmt.allocPrint(gpa, "{s}{s}", .{ origin.url, protocol.endpoint }));
+
+    var extra: [5]std.http.Header = undefined;
+    var count: usize = 1;
+    extra[0] = .{ .name = protocol.name_header, .value = try paths.encode(gpa, share_name) };
+    if (entry) |value| {
+        extra[count] = .{ .name = protocol.entry_header, .value = try paths.encode(gpa, value) };
+        count += 1;
+    }
+    if (expires_in) |value| {
+        extra[count] = .{ .name = protocol.expires_header, .value = value };
+        count += 1;
+    }
+    if (owner_only) {
+        extra[count] = .{ .name = protocol.edit_policy_header, .value = "owner" };
+        count += 1;
+    }
+
+    try sendUpload(io, gpa, env, .POST, uri, .created, path, extra[0..count]);
+}
+
+fn update(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, args: []const [:0]const u8) !void {
+    var entry: ?[]const u8 = null;
+    var token: ?[]const u8 = null;
+    var share_url: ?[]const u8 = null;
+    var input: ?[]const u8 = null;
+    var options = true;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (options and eq(arg, "--")) {
+            options = false;
+        } else if (options and (eq(arg, "--entry") or eq(arg, "--token"))) {
+            const dest = if (eq(arg, "--entry")) &entry else &token;
+            i += 1;
+            if (dest.* != null or i == args.len) return error.Usage;
+            dest.* = args[i];
+        } else {
+            if (options and std.mem.startsWith(u8, arg, "-")) return error.Usage;
+            if (share_url == null) {
+                share_url = arg;
+            } else if (input == null) {
+                input = arg;
+            } else {
+                return error.Usage;
+            }
+        }
+    }
+    const raw_url = share_url orelse return error.Usage;
+    const path = input orelse return error.Usage;
+    if (entry) |relative| if (!paths.relativeValid(relative)) return error.InvalidEntryPath;
+
+    const parsed_uri = std.Uri.parse(raw_url) catch return error.InvalidShareUrl;
+    const scheme = parsed_uri.scheme;
+    if (!eq(scheme, "http") and !eq(scheme, "https")) return error.InvalidShareUrl;
+
+    // Extract origin and /{date}/{uuid}/{encoded_name} from the share URL.
+    const after_scheme = raw_url[scheme.len + 3 ..];
+    const slash = std.mem.findScalar(u8, after_scheme, '/') orelse return error.InvalidShareUrl;
+    const origin_str = raw_url[0 .. scheme.len + 3 + slash];
+    const origin = try protocol.Origin.parse(gpa, origin_str);
+
+    const url_path = std.mem.sliceTo(after_scheme[slash + 1 ..], '?');
+    const clean_path = std.mem.sliceTo(url_path, '#');
+    var segs = std.mem.splitScalar(u8, clean_path, '/');
+    const date = segs.next() orelse return error.InvalidShareUrl;
+    const uuid = segs.next() orelse return error.InvalidShareUrl;
+    const enc_name = segs.next() orelse return error.InvalidShareUrl;
+    if (!paths.dateValid(date) or !paths.uuidValid(uuid) or enc_name.len == 0) return error.InvalidShareUrl;
+
+    const api_url = try std.fmt.allocPrint(gpa, "{s}{s}/{s}/{s}/{s}", .{
+        origin.url, protocol.endpoint, date, uuid, enc_name,
+    });
+    const uri = try std.Uri.parse(api_url);
+
+    var extra: [3]std.http.Header = undefined;
+    var count: usize = 0;
+    if (entry) |value| {
+        extra[count] = .{ .name = protocol.entry_header, .value = try paths.encode(gpa, value) };
+        count += 1;
+    }
+    const effective_token = token orelse env.get("ZSHARE_EDIT_TOKEN");
+    if (effective_token) |t| {
+        if (t.len > 0) {
+            extra[count] = .{ .name = protocol.edit_token_header, .value = t };
+            count += 1;
+        }
+    }
+
+    try sendUpload(io, gpa, env, .PUT, uri, .ok, path, extra[0..count]);
+}
+
+fn sendUpload(
+    io: Io,
+    gpa: std.mem.Allocator,
+    env: *const std.process.Environ.Map,
+    method: std.http.Method,
+    uri: std.Uri,
+    expected_status: std.http.Status,
+    path: []const u8,
+    caller_headers: []const std.http.Header,
+) !void {
     const stat = try Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false });
     const kind: upload.Kind = switch (stat.kind) {
         .directory => .tar,
@@ -89,12 +200,12 @@ fn publish(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, 
     };
     if (stat.kind == .file and stat.size > upload.max_wire) return error.LimitExceeded;
 
-    var headers: [4]std.http.Header = undefined;
-    var count: usize = 2;
-    headers[0] = .{ .name = "expect", .value = "100-continue" };
-    headers[1] = .{ .name = protocol.name_header, .value = try paths.encode(gpa, share_name) };
-    if (entry) |value| {
-        headers[count] = .{ .name = protocol.entry_header, .value = try paths.encode(gpa, value) };
+    var headers: [8]std.http.Header = undefined;
+    var count: usize = 0;
+    headers[count] = .{ .name = "expect", .value = "100-continue" };
+    count += 1;
+    for (caller_headers) |h| {
+        headers[count] = h;
         count += 1;
     }
     if (kind == .file) {
@@ -112,7 +223,7 @@ fn publish(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, 
         try client.ca_bundle.addCertsFromFilePath(client.allocator, io, now, .cwd(), path_to_ca);
         client.now = now;
     }
-    var req = try client.request(.POST, uri, .{
+    var req = try client.request(method, uri, .{
         .keep_alive = false,
         .redirect_behavior = .unhandled,
         .handle_continue = false,
@@ -146,12 +257,12 @@ fn publish(io: Io, gpa: std.mem.Allocator, env: *const std.process.Environ.Map, 
     try req.connection.?.flush();
     req.handle_continue = true;
     response = try req.receiveHead(&.{});
-    if (response.head.status != .created) return rejected(&response, gpa);
+    if (response.head.status != expected_status) return rejected(&response, gpa);
     const bytes = try response.reader(&.{}).allocRemaining(gpa, .limited(16 * 1024));
     const result = try std.json.parseFromSliceLeaky(protocol.Share, gpa, bytes, .{});
     var buffer: [4096]u8 = undefined;
     var stdout = Io.File.stdout().writerStreaming(io, &buffer);
-    try std.json.Stringify.value(result, .{}, &stdout.interface);
+    try std.json.Stringify.value(result, .{ .emit_null_optional_fields = false }, &stdout.interface);
     try stdout.interface.writeByte('\n');
     try stdout.interface.flush();
 }
@@ -178,4 +289,5 @@ test {
     _ = @import("retention.zig");
     _ = @import("view.zig");
     _ = @import("comments.zig");
+    _ = @import("edits.zig");
 }

@@ -9,11 +9,12 @@ pub const Site = struct {
     content_base: []const u8,
 };
 
-pub const Mode = enum { preview, source, download };
+pub const Mode = enum { preview, source, diff, download };
 
 pub const ShareMeta = struct {
     date: []const u8,
     expires_at: ?i64 = null,
+    edit_policy: []const u8 = "open",
 };
 
 pub const PreviewKind = enum { none, code, markdown, html, image, csv };

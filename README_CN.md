@@ -29,7 +29,8 @@
 | **CSV / TSV 表格** | RFC 4180 完整解析，支持固定表头与行号列、点击表头按数值/文本排序、实时过滤（`/`）、单元格换行切换、一键复制为 TSV、分片加载大表及 `Preview / Source` 切换 |
 | **图片工作台** | 支持 PNG / JPEG / GIF / SVG / WebP / AVIF / ICO / BMP，自动展示分辨率与体积，支持棋盘格 / 纸面 / 暗色背景与 `Fit` / `100%` 缩放 |
 | **目录与 HTML 报告** | 目录页支持即时过滤（`/`）并内联渲染 `README.md`；HTML 全屏沉浸预览，同分享相对资源正常加载且受沙箱 CSP 隔离 |
-| **划选评论与协作** | 类 Google Docs 体验：划选文字或代码多行后在右侧锚定添加评论，他人打开直接垂直对齐渲染，无评论时正文居中；HTML 报告评论抽屉默认半透明、悬停变实；支持回复、解决/重开、作者删除校验与昵称本地记忆 |
+| **划选评论与协作** | 类 Google Docs 体验：划选文字或代码多行后在右侧锚定添加评论，支持 **± Suggest edit（红删/绿增 Diff 建议修改）** 与 **一键应用 / 引用评论替换正文**（自动顺移后续代码行锚点）；无评论时正文居中，HTML 报告评论抽屉默认半透明、悬停变实 |
+| **页内更新、历史与 Diff** | 零弹窗页内编辑（`e`），按文件类型自适应工作台：**Markdown** 左右分栏实时预览 + 快捷格式栏、**CSV/TSV** 单元格点击内联编辑与增删行列、**代码** 同步行号编辑且保留右侧评论、**HTML 源码** 沙箱分栏实时预览；支持 **CLI `zshare update`** 原地更新并保留链接与评论；内置乐观锁、右侧 **History** 抽屉、**独立 Diff 对比页（`?view=diff`，支持 Split/Unified 视图、词级高亮、任意版本对/粘贴文本对比与直链分享）** 及一键 **Restore** 回滚；支持 **Owner-only** 权限策略（浏览器凭证或内联 `edit_token` 解锁） |
 
 ## 快速开始
 
@@ -61,10 +62,11 @@ zig build test
 # 2. 启动服务（默认监听 127.0.0.1:8080）
 ./zig-out/bin/zshare serve
 
-# 3. 浏览器打开 http://localhost:8080/，或通过 CLI 发布
+# 3. 浏览器打开 http://localhost:8080/，或通过 CLI 发布 / 原地更新
 ./zig-out/bin/zshare publish --name '巡检报告' ./report.md
 ./zig-out/bin/zshare publish --name '交互报告' --entry index.html ./dist
-./zig-out/bin/zshare publish --name '归档报告' ./report.zip
+./zig-out/bin/zshare publish --name '受限文档' --owner-only ./spec.md
+./zig-out/bin/zshare update --token '<edit_token>' 'http://localhost:8080/2026-12-01/<uuid>/受限文档/' ./spec-v2.md
 ```
 
 **交叉编译到内网 Linux（零外部动态库依赖）：**
@@ -87,6 +89,7 @@ zig build -Dtarget=x86_64-linux-musl -Doptimize=ReleaseSafe
 | 按键 | 功能 |
 | --- | --- |
 | `[` / `b` | 展开或收起文件侧栏 |
+| `e` | 打开文档在线编辑器（支持文本类文件，编辑器内 `⌘/Ctrl + S` 保存） |
 | `m` | 打开或关闭评论面板（划选后按 `m` 直接添加评论） |
 | `t` | 切换暖白纸面 / 暖炭深色主题 |
 | `w` | 切换宽屏模式（Markdown）或自动换行（代码） |
@@ -103,20 +106,21 @@ zshare/
 ├── build.zig             # Zig 构建脚本，将 web/ 与第三方锁定静态资源嵌入二进制
 ├── build.zig.zon         # 依赖清单与哈希锁定
 ├── src/                  # 纯 Zig 后端
-│   ├── main.zig          # CLI 入口（serve / publish）
-│   ├── server.zig        # HTTP 路由、上传、静态资源与评论 API
+│   ├── main.zig          # CLI 入口（serve / publish / update）
+│   ├── server.zig        # HTTP 路由、上传、更新、静态资源与评论/编辑 API
 │   ├── view.zig          # 视图层入口、静态资源与 CSP 响应分发
 │   ├── view/             # 视图子模块（types / html / directory / page）
-│   ├── comments.zig      # 追加写 JSONL 评论存储、归属哈希校验与状态折叠
+│   ├── comments.zig      # 追加写 JSONL 评论存储、建议修改、行号顺移与归属校验
+│   ├── edits.zig         # 原子编辑、乐观锁、owner-only 策略、历史快照与锚点替换
 │   ├── upload.zig        # 纯 Zig 流式解包（zip / tar / tar.gz）与路径校验
 │   ├── retention.zig     # 有效期解析与后台定时清理
 │   ├── paths.zig         # 路径安全校验与 URL 编解码
 │   └── protocol.zig      # 请求头、MIME 与 Origin 解析
 └── web/                  # 前端静态资源（零框架、无构建步骤）
     ├── icon.svg          # 品牌矢量图标与 Favicon
-    ├── pages/            # 首页工作台（paste.html）
+    ├── pages/            # 首页工作台（paste.html）与 HTML 实时预览沙箱（preview-frame.html）
     ├── styles/           # 暖白纸面 / 暖炭深色样式表（view.css）
-    └── scripts/          # 主题、视图交互、评论引擎、粘贴上传脚本
+    └── scripts/          # 主题、视图交互、页内编辑器（editor.js）、独立 Diff 页（diff.js）、评论与粘贴脚本
 ```
 
 ## 安全模型与限制
@@ -160,9 +164,12 @@ location / {
 
 ## HTTP API
 
-### 发布分享
+### 发布与更新分享
 
-`POST /api/v1/shares`（仅主站可用）。请求头包含 `X-Zshare-Name`，可选 `X-Zshare-Entry` 和 `X-Zshare-Expires-In`（十进制秒数，`0`–`31536000`，省略或 `0` 为永久）。请求体直接发送原始字节，不用 multipart：
+- `POST /api/v1/shares`（仅主站可用）：请求头包含 `X-Zshare-Name`，可选 `X-Zshare-Entry`、`X-Zshare-Expires-In`（十进制秒数，`0`–`31536000`）与 `X-Zshare-Edit-Policy`（`open` | `owner`）。选择 `owner` 时，如未携带 `X-Zshare-Client-Secret` / `X-Zshare-Edit-Token`，服务端会自动生成 `edit_token` 并在 `201` JSON 中返回。
+- `PUT /api/v1/shares/<date>/<uuid>/<name>`：原地整包/单文件更新（`zshare update` 使用），保持原 URL、过期时间、权限策略、评论与历史版本；`owner-only` 分享需携带 `X-Zshare-Edit-Token`（或创建时的 `X-Zshare-Client-Secret`）。
+
+请求体直接发送原始字节，不用 multipart：
 
 | `Content-Type` | 请求体 |
 | --- | --- |
@@ -171,16 +178,28 @@ location / {
 | `application/x-tar` | TAR 归档（CLI 上传目录使用此类型） |
 | `application/gzip` | TAR.GZ 归档 |
 
-成功返回 `201` 与 `{"url":"…","entry_url":"…"}`。浏览器可在主站通过 `?view=source` 查看源码、通过 `?download=1` 下载原件。
+成功返回 `201`（发布）或 `200`（更新）与 `{"url":"…","entry_url":"…"}`。浏览器可在主站通过 `?view=source` 查看源码、通过 `?view=diff` 打开独立 Diff 对比页、通过 `?download=1` 下载原件。
 
-### 评论协作
+### 在线编辑与历史版本
+
+基路径：`/api/v1/shares/<date>/<uuid>/<name>`（写请求受同源检查与 `owner-only` 策略约束，并校验 `base_rev` 乐观锁）：
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `PUT .../files/<relative>` | 原子更新单个 UTF-8 文本文件（`{"content","base_rev","author","summary"}`），更新前自动保存旧版快照 |
+| `GET .../revisions?file=<rel>` | 获取修改历史列表、当前 `current_rev`、权限策略与 `can_edit` 状态 |
+| `GET .../revisions/<rev_id>` | 读取指定历史快照内容（用于 Diff 对比） |
+| `POST .../revisions/<rev_id>/restore` | 将文件一键回滚至指定快照（同时备份当前版本，支持二次撤销） |
+
+### 评论协作与建议替换
 
 基路径：`/api/v1/shares/<date>/<uuid>/<name>/comments`（仅主站同源可用；写请求需携带 `Content-Type: application/json` 与 `X-Zshare-Client-Secret`）：
 
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET .../comments?file=<rel>[&since=<seq>]` | 读取文件评论与最新 `seq`；无变更返回 `204` |
-| `POST .../comments` | 创建评论线程（支持 `general`、`text` 划词、`lines` 行范围锚点），返回 `201` |
+| `POST .../comments` | 创建评论线程（支持 `general`、`text` 划词、`lines` 行范围锚点及可选 `suggestion`），返回 `201` |
 | `POST .../comments/<thread_id>/replies` | 回复评论线程，返回 `201` |
+| `POST .../comments/<thread_id>/apply` | 将评论或建议内容替换写入对应选区/行范围，自动保存快照、顺移后续代码行锚点并标记线程为已应用解决 |
 | `PATCH .../comments/<thread_id>` | 标记解决或重新打开（`{"resolved": true\|false}`） |
 | `DELETE .../comments/<thread_id>/<item_id>` | 删除本人发布的评论或线程（校验 `X-Zshare-Client-Secret` 哈希） |

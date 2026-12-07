@@ -233,21 +233,27 @@
   }
 
   async function apiRequest(url, options = {}) {
-    const headers = new Headers(options.headers || {});
-    headers.set('X-Zshare-Client-Secret', getClientSecret());
-    if (options.body != null && !headers.has('Content-Type')) {
-      headers.set('Content-Type', 'application/json');
+    const baseHeaders = window.__zshareEditor?.getAuthHeaders
+      ? window.__zshareEditor.getAuthHeaders(options.headers || {})
+      : new Headers(options.headers || {});
+    if (!baseHeaders.has('X-Zshare-Client-Secret')) {
+      baseHeaders.set('X-Zshare-Client-Secret', getClientSecret());
+    }
+    if (options.body != null && !baseHeaders.has('Content-Type')) {
+      baseHeaders.set('Content-Type', 'application/json');
     }
     const res = await fetch(url, {
       ...options,
       mode: 'same-origin',
       redirect: 'error',
-      headers,
+      headers: baseHeaders,
     });
     if (res.status === 204) return { unchanged: true };
     const data = await res.json().catch(() => null);
     if (!res.ok) {
-      throw new Error(data?.error || `Request failed (HTTP ${res.status})`);
+      const err = new Error(data?.error || `Request failed (HTTP ${res.status})`);
+      err.status = res.status;
+      throw err;
     }
     return data;
   }
@@ -971,6 +977,79 @@
     }
   }
 
+  function canReplaceAnchor(anchor) {
+    return Boolean(window.__zshareEditor?.isEditable && anchor && (anchor.kind === 'lines' || anchor.kind === 'text'));
+  }
+
+  function extractOriginalSnippet(anchor) {
+    if (!anchor) return '';
+    if (anchor.kind === 'lines') {
+      const raw = window.__zshareEditor?.getRawText?.();
+      if (raw != null && Number.isInteger(anchor.line_start) && Number.isInteger(anchor.line_end)) {
+        const lines = raw.replace(/\r\n/g, '\n').split('\n');
+        const start = Math.max(0, anchor.line_start - 1);
+        const end = Math.min(lines.length, anchor.line_end);
+        if (end > start) return lines.slice(start, end).join('\n');
+      }
+      return anchor.exact || '';
+    }
+    if (anchor.kind === 'text') return anchor.exact || '';
+    return '';
+  }
+
+  function buildSuggestionDiff(originalText, suggestedText) {
+    const pre = el('pre', 'diff-block suggestion-diff');
+    const origLines = (originalText || '').replace(/\r\n/g, '\n').split('\n');
+    const nextLines = (suggestedText || '').replace(/\r\n/g, '\n').split('\n');
+    if (originalText) {
+      for (const l of origLines.slice(0, 12)) {
+        pre.append(el('div', 'diff-line diff-del', `- ${l}`));
+      }
+      if (origLines.length > 12) pre.append(el('div', 'diff-line diff-ctx', `  … ${origLines.length - 12} more lines`));
+    }
+    for (const l of nextLines.slice(0, 16)) {
+      pre.append(el('div', 'diff-line diff-add', `+ ${l}`));
+    }
+    if (nextLines.length > 16) pre.append(el('div', 'diff-line diff-ctx', `  … ${nextLines.length - 16} more lines`));
+    return pre;
+  }
+
+  async function applyReplacement(thread, replacementText, triggerBtn) {
+    const editor = window.__zshareEditor;
+    if (!editor?.isEditable) return;
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      await apiRequest(`${apiUrl}/${encodeURIComponent(thread.id)}/apply`, {
+        method: 'POST',
+        body: JSON.stringify({
+          replacement: replacementText,
+          base_rev: editor.getFileRev(),
+          author: getAuthorName() || 'Anonymous',
+          resolve: true,
+        }),
+      });
+      uiToast('Applied replacement to document');
+      editor.reloadPreservingScroll();
+    } catch (err) {
+      if (triggerBtn) triggerBtn.disabled = false;
+      if (err.status === 403 && editor.openUnlock) {
+        editor.openUnlock(() => applyReplacement(thread, replacementText, triggerBtn));
+        return;
+      }
+      if (err.status === 409 && editor.openWithContext) {
+        uiToast(err.message);
+        editor.openWithContext({
+          banner: 'Could not auto-locate exact source slice — review and apply this replacement manually:',
+          suggestedText: replacementText,
+          searchHint: thread.anchor?.exact || '',
+          summary: `Applied comment ${thread.id}`,
+        });
+        return;
+      }
+      uiToast(err.message);
+    }
+  }
+
   function buildComposerCard(draft) {
     const card = el('form', 'composer-card');
     card.dataset.threadCard = '__draft__';
@@ -1022,14 +1101,62 @@
         card.requestSubmit();
       }
     });
+    inner.append(ta);
+
+    let suggestBox = null;
+    let suggestTa = null;
+    let suggestActive = false;
+    const canSuggest = canReplaceAnchor(draft.anchor);
+
+    if (canSuggest) {
+      suggestBox = el('div', 'suggest-editor');
+      suggestBox.hidden = true;
+      suggestBox.append(el('div', 'suggest-label', 'Suggested replacement'));
+      suggestTa = document.createElement('textarea');
+      suggestTa.rows = 4;
+      suggestTa.maxLength = 8192;
+      suggestTa.spellcheck = false;
+      suggestTa.className = 'reply-input suggest-input';
+      suggestTa.value = extractOriginalSnippet(draft.anchor);
+      suggestTa.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+          event.preventDefault();
+          card.requestSubmit();
+        }
+      });
+      suggestBox.append(suggestTa);
+      inner.append(suggestBox);
+    }
 
     const foot = el('div', 'reply-foot');
-    foot.append(el('span', 'reply-hint', '⌘/Ctrl + Enter'));
+    const footLeft = el('div', 'reply-foot-left');
+    if (canSuggest) {
+      const toggleSuggest = el('button', 'mini-btn', '± Suggest edit');
+      toggleSuggest.type = 'button';
+      toggleSuggest.addEventListener('click', () => {
+        suggestActive = !suggestActive;
+        if (suggestBox) suggestBox.hidden = !suggestActive;
+        toggleSuggest.classList.toggle('mini-btn-accent', suggestActive);
+        ta.required = !suggestActive;
+        if (suggestActive) {
+          ta.rows = 2;
+          ta.placeholder = 'Optional note for this suggestion…';
+          suggestTa?.focus();
+        } else {
+          ta.rows = 3;
+          ta.placeholder = savedName ? `Comment as ${savedName}…` : 'Write a comment…';
+        }
+        requestAnimationFrame(() => layoutMarginCards());
+      });
+      footLeft.append(toggleSuggest);
+    } else {
+      footLeft.append(el('span', 'reply-hint', '⌘/Ctrl + Enter'));
+    }
     const submitBtn = el('button', 'send-btn', 'Comment');
     submitBtn.type = 'submit';
-    foot.append(submitBtn);
+    foot.append(footLeft, submitBtn);
 
-    inner.append(ta, foot);
+    inner.append(foot);
     card.append(banner, inner);
 
     card.addEventListener('submit', async event => {
@@ -1042,18 +1169,21 @@
         return;
       }
       const text = ta.value.trim();
-      if (!text) return;
+      const suggestion = suggestActive && suggestTa ? suggestTa.value : null;
+      if (!text && suggestion === null) return;
 
       submitBtn.disabled = true;
       try {
+        const payload = {
+          file: commentFile,
+          anchor: draft.anchor,
+          author,
+          body: text,
+        };
+        if (suggestion !== null) payload.suggestion = suggestion;
         const res = await apiRequest(apiUrl, {
           method: 'POST',
-          body: JSON.stringify({
-            file: commentFile,
-            anchor: draft.anchor,
-            author,
-            body: text,
-          }),
+          body: JSON.stringify(payload),
         });
         state.seq = Math.max(state.seq, res.seq || 0);
         if (res.thread) {
@@ -1065,7 +1195,7 @@
         applyDocumentHighlights();
         renderPanel();
         resetPolling();
-        uiToast('Comment posted');
+        uiToast(suggestion !== null ? 'Suggestion posted' : 'Comment posted');
       } catch (err) {
         uiToast(err.message);
         submitBtn.disabled = false;
@@ -1102,6 +1232,18 @@
       }
     });
 
+    const replaceable = !thread.resolved && canReplaceAnchor(thread.anchor);
+    let replacePanel = null;
+    let replaceTa = null;
+
+    function openReplacePanel(initialText) {
+      if (!replacePanel || !replaceTa) return;
+      replaceTa.value = initialText;
+      replacePanel.hidden = false;
+      replaceTa.focus();
+      requestAnimationFrame(() => layoutMarginCards());
+    }
+
     const head = el('div', 'thread-head');
     const quoteBtn = el('button', 'thread-quote');
     quoteBtn.type = 'button';
@@ -1110,6 +1252,24 @@
     quoteBtn.addEventListener('click', () => focusThread(thread.id, true));
 
     const actions = el('div', 'thread-actions');
+    if (thread.applied) {
+      actions.append(el('span', 'applied-badge', 'Applied'));
+    }
+    if (replaceable) {
+      const replaceBtn = el('button', 'mini-btn', 'Replace');
+      replaceBtn.type = 'button';
+      replaceBtn.title = 'Replace selected content with comment text';
+      replaceBtn.addEventListener('click', () => {
+        if (replacePanel && !replacePanel.hidden) {
+          replacePanel.hidden = true;
+          requestAnimationFrame(() => layoutMarginCards());
+        } else {
+          openReplacePanel(thread.suggestion ?? thread.body);
+        }
+      });
+      actions.append(replaceBtn);
+    }
+
     const linkBtn = el('button', 'mini-btn', '#');
     linkBtn.type = 'button';
     linkBtn.title = 'Copy comment link';
@@ -1147,17 +1307,43 @@
     card.append(head);
 
     const bodyBox = el('div', 'thread-body');
-    bodyBox.append(buildCommentItem(thread.id, {
+    bodyBox.append(buildCommentItem(thread, {
       id: thread.comment_id,
       author: thread.author,
       body: thread.body,
+      suggestion: thread.suggestion ?? null,
       ts: thread.ts,
       is_mine: thread.is_mine,
-    }, true));
+    }, true, replaceable ? openReplacePanel : null));
 
     for (const reply of (thread.replies || [])) {
-      bodyBox.append(buildCommentItem(thread.id, reply, false));
+      bodyBox.append(buildCommentItem(thread, reply, false, replaceable ? openReplacePanel : null));
     }
+
+    if (replaceable) {
+      replacePanel = el('div', 'replace-panel');
+      replacePanel.hidden = true;
+      replacePanel.append(el('div', 'suggest-label', 'Replace target selection with:'));
+      replaceTa = document.createElement('textarea');
+      replaceTa.rows = 3;
+      replaceTa.maxLength = 8192;
+      replaceTa.spellcheck = false;
+      replaceTa.className = 'reply-input suggest-input';
+      const rFoot = el('div', 'reply-foot');
+      const rCancel = el('button', 'mini-btn', 'Cancel');
+      rCancel.type = 'button';
+      rCancel.addEventListener('click', () => {
+        replacePanel.hidden = true;
+        requestAnimationFrame(() => layoutMarginCards());
+      });
+      const rApply = el('button', 'send-btn', 'Apply to doc');
+      rApply.type = 'button';
+      rApply.addEventListener('click', () => applyReplacement(thread, replaceTa.value, rApply));
+      rFoot.append(rCancel, rApply);
+      replacePanel.append(replaceTa, rFoot);
+      bodyBox.append(replacePanel);
+    }
+
     card.append(bodyBox);
 
     if (!thread.resolved) {
@@ -1239,7 +1425,8 @@
     return card;
   }
 
-  function buildCommentItem(threadId, item, isRoot) {
+  function buildCommentItem(thread, item, isRoot, onUseReplace) {
+    const threadId = thread.id;
     const row = el('div', 'comment-item');
     const av = el('div', `avatar ${avatarClass(item.author)}`, avatarInitial(item.author));
     const main = el('div', 'comment-main');
@@ -1251,6 +1438,13 @@
 
     const rightMeta = el('span', 'comment-meta-right');
     rightMeta.append(el('span', 'comment-time', formatRelativeTime(item.ts)));
+    if (onUseReplace && !isRoot) {
+      const useBtn = el('button', 'del-btn', 'Use');
+      useBtn.type = 'button';
+      useBtn.title = 'Use this reply text to replace selection';
+      useBtn.addEventListener('click', () => onUseReplace(item.suggestion ?? item.body));
+      rightMeta.append(useBtn);
+    }
     if (item.is_mine) {
       const delBtn = el('button', 'del-btn', 'Delete');
       delBtn.type = 'button';
@@ -1282,6 +1476,21 @@
     meta.append(authorWrap, rightMeta);
     const bodyP = el('p', 'comment-text', item.body);
     main.append(meta, bodyP);
+
+    if (item.suggestion != null) {
+      const box = el('div', 'suggestion-card');
+      box.append(buildSuggestionDiff(extractOriginalSnippet(thread.anchor), item.suggestion));
+      if (!thread.resolved && canReplaceAnchor(thread.anchor)) {
+        const foot = el('div', 'suggestion-foot');
+        const applyBtn = el('button', 'mini-btn mini-btn-accent', 'Apply suggestion');
+        applyBtn.type = 'button';
+        applyBtn.addEventListener('click', () => applyReplacement(thread, item.suggestion, applyBtn));
+        foot.append(applyBtn);
+        box.append(foot);
+      }
+      main.append(box);
+    }
+
     row.append(av, main);
     return row;
   }

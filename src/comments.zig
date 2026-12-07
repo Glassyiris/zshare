@@ -11,19 +11,20 @@ const log = std.log.scoped(.comments);
 /// Colon is forbidden in user share names (`paths.segmentValid`), preventing collisions.
 pub const log_filename = ".comments:v1.jsonl";
 
-pub const max_body_wire: usize = 8 * 1024;
+pub const max_body_wire: usize = 16 * 1024;
 pub const max_log_bytes: u64 = 512 * 1024;
 pub const max_events: usize = 1000;
 pub const max_threads: usize = 200;
 pub const max_replies_per_thread: usize = 100;
 pub const max_author_bytes: usize = 64;
 pub const max_comment_bytes: usize = 4096;
+pub const max_suggestion_bytes: usize = 8 * 1024;
 pub const max_exact_bytes: usize = 512;
 pub const max_context_bytes: usize = 96;
 
 pub const AnchorKind = enum { file, text, lines };
 
-const Op = enum { thread, reply, resolve, delete };
+const Op = enum { thread, reply, resolve, delete, apply };
 
 pub const Anchor = struct {
     kind: AnchorKind,
@@ -40,12 +41,14 @@ pub const CreateThreadInput = struct {
     file: []const u8 = "",
     anchor: Anchor,
     author: []const u8,
-    body: []const u8,
+    body: []const u8 = "",
+    suggestion: ?[]const u8 = null,
 };
 
 pub const CreateReplyInput = struct {
     author: []const u8,
-    body: []const u8,
+    body: []const u8 = "",
+    suggestion: ?[]const u8 = null,
 };
 
 pub const ResolveInput = struct {
@@ -64,7 +67,10 @@ const Event = struct {
     author: ?[]const u8 = null,
     owner_hash: ?[]const u8 = null,
     body: ?[]const u8 = null,
+    suggestion: ?[]const u8 = null,
     resolved: ?bool = null,
+    after_line: ?u32 = null,
+    line_delta: ?i32 = null,
     ts: i64,
 };
 
@@ -73,6 +79,7 @@ const StoredReply = struct {
     author: []const u8,
     owner_hash: ?[]const u8,
     body: []const u8,
+    suggestion: ?[]const u8 = null,
     ts: i64,
     deleted: bool = false,
 };
@@ -85,9 +92,12 @@ const StoredThread = struct {
     author: []const u8,
     owner_hash: ?[]const u8,
     body: []const u8,
+    suggestion: ?[]const u8 = null,
     ts: i64,
     resolved: bool = false,
     resolved_by: ?[]const u8 = null,
+    applied: bool = false,
+    applied_by: ?[]const u8 = null,
     deleted: bool = false,
     replies: std.ArrayList(StoredReply) = .empty,
 };
@@ -96,6 +106,7 @@ pub const ReplyView = struct {
     id: []const u8,
     author: []const u8,
     body: []const u8,
+    suggestion: ?[]const u8 = null,
     ts: i64,
     is_mine: bool,
 };
@@ -107,11 +118,24 @@ pub const ThreadView = struct {
     anchor: Anchor,
     author: []const u8,
     body: []const u8,
+    suggestion: ?[]const u8 = null,
     ts: i64,
     resolved: bool,
     resolved_by: ?[]const u8 = null,
+    applied: bool = false,
+    applied_by: ?[]const u8 = null,
     is_mine: bool,
     replies: []const ReplyView,
+};
+
+pub const ThreadSnapshot = struct {
+    id: []const u8,
+    file: []const u8,
+    anchor: Anchor,
+    body: []const u8,
+    suggestion: ?[]const u8,
+    resolved: bool,
+    applied: bool,
 };
 
 pub const ListResponse = struct {
@@ -184,6 +208,15 @@ fn validBody(value: []const u8) ?[]const u8 {
         if ((c < 32 and c != '\n' and c != '\t') or c == 127) return null;
     }
     return trimmed;
+}
+
+fn validSuggestion(value: ?[]const u8) error{InvalidInput}!?[]const u8 {
+    const v = value orelse return null;
+    if (v.len > max_suggestion_bytes or !std.unicode.utf8ValidateSlice(v)) return error.InvalidInput;
+    for (v) |c| {
+        if ((c < 32 and c != '\n' and c != '\r' and c != '\t') or c == 127) return error.InvalidInput;
+    }
+    return v;
 }
 
 fn validSnippet(value: ?[]const u8, limit: usize) error{InvalidAnchor}!?[]const u8 {
@@ -291,6 +324,7 @@ fn applyEvent(gpa: Allocator, store: *Store, ev: Event) !void {
                 .author = author,
                 .owner_hash = ev.owner_hash,
                 .body = body,
+                .suggestion = ev.suggestion,
                 .ts = ev.ts,
             });
         },
@@ -305,6 +339,7 @@ fn applyEvent(gpa: Allocator, store: *Store, ev: Event) !void {
                     .author = author,
                     .owner_hash = ev.owner_hash,
                     .body = body,
+                    .suggestion = ev.suggestion,
                     .ts = ev.ts,
                 });
             }
@@ -328,6 +363,35 @@ fn applyEvent(gpa: Allocator, store: *Store, ev: Event) !void {
                             r.deleted = true;
                             break;
                         }
+                    }
+                }
+            }
+        },
+        .apply => {
+            const tid = ev.thread_id orelse return;
+            if (store.findThread(tid)) |t| {
+                t.applied = true;
+                t.applied_by = ev.author;
+                if (ev.resolved orelse true) {
+                    t.resolved = true;
+                    t.resolved_by = ev.author;
+                }
+            }
+            const delta = ev.line_delta orelse 0;
+            const after = ev.after_line orelse 0;
+            const target_file = ev.file orelse "";
+            if (delta != 0 and after != 0) {
+                for (store.threads.items) |*other| {
+                    if (other.deleted or std.mem.eql(u8, other.id, tid)) continue;
+                    if (!std.mem.eql(u8, other.file, target_file)) continue;
+                    if (other.anchor.kind != .lines) continue;
+                    const ls = other.anchor.line_start orelse continue;
+                    const le = other.anchor.line_end orelse continue;
+                    if (ls > after) {
+                        const ns: i64 = @as(i64, ls) + delta;
+                        const ne: i64 = @as(i64, le) + delta;
+                        other.anchor.line_start = @intCast(@max(@as(i64, 1), ns));
+                        other.anchor.line_end = @intCast(@max(@as(i64, 1), ne));
                     }
                 }
             }
@@ -365,6 +429,7 @@ fn toThreadView(gpa: Allocator, t: StoredThread, caller_hash: ?[32]u8) !ThreadVi
             .id = r.id,
             .author = r.author,
             .body = r.body,
+            .suggestion = r.suggestion,
             .ts = r.ts,
             .is_mine = secretMatches(r.owner_hash, caller_hash),
         });
@@ -376,9 +441,12 @@ fn toThreadView(gpa: Allocator, t: StoredThread, caller_hash: ?[32]u8) !ThreadVi
         .anchor = t.anchor,
         .author = t.author,
         .body = t.body,
+        .suggestion = t.suggestion,
         .ts = t.ts,
         .resolved = t.resolved,
         .resolved_by = t.resolved_by,
+        .applied = t.applied,
+        .applied_by = t.applied_by,
         .is_mine = secretMatches(t.owner_hash, caller_hash),
         .replies = replies.items,
     };
@@ -426,7 +494,8 @@ pub fn createThreadJson(
     input: CreateThreadInput,
 ) ![]const u8 {
     const author = validAuthor(input.author) orelse return error.InvalidInput;
-    const body = validBody(input.body) orelse return error.InvalidInput;
+    const suggestion = try validSuggestion(input.suggestion);
+    const body = validBody(input.body) orelse (if (suggestion != null) "Suggested edit" else return error.InvalidInput);
     const anchor = try validateAnchor(input.anchor);
     if (input.file.len != 0) {
         if (!paths.relativeValid(input.file)) return error.InvalidFile;
@@ -459,6 +528,7 @@ pub fn createThreadJson(
         .author = author,
         .owner_hash = owner_slice,
         .body = body,
+        .suggestion = suggestion,
         .ts = now_ms,
     });
 
@@ -469,6 +539,7 @@ pub fn createThreadJson(
         .anchor = anchor,
         .author = author,
         .body = body,
+        .suggestion = suggestion,
         .ts = now_ms,
         .resolved = false,
         .is_mine = caller_hash != null,
@@ -488,7 +559,8 @@ pub fn addReplyJson(
 ) ![]const u8 {
     if (!idValid(thread_id)) return error.InvalidInput;
     const author = validAuthor(input.author) orelse return error.InvalidInput;
-    const body = validBody(input.body) orelse return error.InvalidInput;
+    const suggestion = try validSuggestion(input.suggestion);
+    const body = validBody(input.body) orelse (if (suggestion != null) "Suggested edit" else return error.InvalidInput);
 
     var store = try load(gpa, io, id_dir);
     if (store.events >= max_events) {
@@ -512,6 +584,7 @@ pub fn addReplyJson(
         .author = author,
         .owner_hash = owner_slice,
         .body = body,
+        .suggestion = suggestion,
         .ts = now_ms,
     });
 
@@ -519,10 +592,56 @@ pub fn addReplyJson(
         .id = rid,
         .author = author,
         .body = body,
+        .suggestion = suggestion,
         .ts = now_ms,
         .is_mine = caller_hash != null,
     };
     return try std.json.Stringify.valueAlloc(gpa, .{ .seq = next_seq, .reply = view }, .{ .emit_null_optional_fields = false });
+}
+
+pub fn getThread(gpa: Allocator, io: Io, id_dir: Dir, thread_id: []const u8) !ThreadSnapshot {
+    if (!idValid(thread_id)) return error.InvalidInput;
+    var store = try load(gpa, io, id_dir);
+    const t = store.findThread(thread_id) orelse return error.NotFound;
+    return .{
+        .id = t.id,
+        .file = t.file,
+        .anchor = t.anchor,
+        .body = t.body,
+        .suggestion = t.suggestion,
+        .resolved = t.resolved,
+        .applied = t.applied,
+    };
+}
+
+pub fn recordApplied(
+    gpa: Allocator,
+    io: Io,
+    id_dir: Dir,
+    thread_id: []const u8,
+    file: []const u8,
+    after_line: ?u32,
+    line_delta: i32,
+    author: []const u8,
+    resolve: bool,
+    now_ms: i64,
+) !u64 {
+    if (!idValid(thread_id)) return error.InvalidInput;
+    var store = try load(gpa, io, id_dir);
+    _ = store.findThread(thread_id) orelse return error.NotFound;
+    const next_seq = store.seq + 1;
+    try appendEvent(gpa, io, id_dir, .{
+        .seq = next_seq,
+        .op = .apply,
+        .thread_id = thread_id,
+        .file = file,
+        .author = validAuthor(author) orelse "Anonymous",
+        .resolved = resolve,
+        .after_line = after_line,
+        .line_delta = if (line_delta != 0) line_delta else null,
+        .ts = now_ms,
+    });
+    return next_seq;
 }
 
 pub fn setResolvedJson(

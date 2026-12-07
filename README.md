@@ -29,7 +29,8 @@
 | **CSV / TSV Tables** | Full RFC 4180 parsing with sticky headers and row numbers, click-to-sort (numeric/text), live filtering (`/`), cell wrapping toggle, one-click copy as TSV, chunked loading for large tables, and `Preview / Source` switching |
 | **Image Workbench** | Supports PNG / JPEG / GIF / SVG / WebP / AVIF / ICO / BMP, automatically displays dimensions and file size, with checkerboard / paper / dark backgrounds and `Fit` / `100%` zoom |
 | **Directories & HTML Reports** | Directory view supports instant filtering (`/`) and inline `README.md` rendering; fullscreen immersive HTML preview with same-share relative assets loaded normally under a sandboxed CSP |
-| **Inline Comments & Collaboration** | Google Docs-like experience: highlight text or multiple code lines to anchor a comment on the right; viewers see comments vertically aligned while uncommented pages stay centered; the HTML report comment drawer defaults to semi-transparent and becomes solid on hover; supports replies, resolve/reopen, author deletion verification, and local nickname persistence |
+| **Inline Comments & Collaboration** | Google Docs-like experience: highlight text or multiple code lines to anchor a comment on the right; supports **± Suggest edit** inline red/green diffs and one-click **Apply suggestion / Replace** (automatically shifting downstream line anchors); uncommented pages stay centered, and the HTML comment drawer defaults to semi-transparent on hover |
+| **In-Page Editing, History & Diff** | Zero-modal in-page editing (`e`) tailored by file type: **Markdown** split live preview with formatting toolbar, **CSV/TSV** inline spreadsheet cell editing (`+ Row` / `+ Col`), **Code** synchronized line-number editor keeping comments visible, and **HTML source** sandboxed live split preview; **CLI `zshare update`** preserves URLs and comments; optimistic locking (`base_rev`), right-hand **History** drawer, standalone **Diff page (`?view=diff`)** with Split/Unified views, word-level highlights, revision pair / pasted-text comparison, and one-click **Restore**; optional **Owner-only** edit policy (browser secret or inline `edit_token` unlock) |
 
 ## Quick Start
 
@@ -61,10 +62,11 @@ zig build test
 # 2. Start the server (listens on 127.0.0.1:8080 by default)
 ./zig-out/bin/zshare serve
 
-# 3. Open http://localhost:8080/ in a browser, or publish via CLI
+# 3. Open http://localhost:8080/ in a browser, or publish / update via CLI
 ./zig-out/bin/zshare publish --name 'Inspection Report' ./report.md
 ./zig-out/bin/zshare publish --name 'Interactive Report' --entry index.html ./dist
-./zig-out/bin/zshare publish --name 'Archive Report' ./report.zip
+./zig-out/bin/zshare publish --name 'Protected Spec' --owner-only ./spec.md
+./zig-out/bin/zshare update --token '<edit_token>' 'http://localhost:8080/2026-12-01/<uuid>/Protected%20Spec/' ./spec-v2.md
 ```
 
 **Cross-compile for intranet Linux (zero external dynamic library dependencies):**
@@ -87,6 +89,7 @@ zig build -Dtarget=x86_64-linux-musl -Doptimize=ReleaseSafe
 | Key | Action |
 | --- | --- |
 | `[` / `b` | Expand or collapse the file sidebar |
+| `e` | Open in-page document editor for text files (`⌘/Ctrl + S` to save) |
 | `m` | Open or close the comments panel (press `m` after selecting text/lines to add a comment directly) |
 | `t` | Toggle warm paper / warm charcoal dark theme |
 | `w` | Toggle wide mode (Markdown) or word wrap (code) |
@@ -103,20 +106,21 @@ zshare/
 ├── build.zig             # Zig build script embedding web/ and pinned third-party static assets
 ├── build.zig.zon         # Dependency manifest and hash pinning
 ├── src/                  # Pure Zig backend
-│   ├── main.zig          # CLI entry point (serve / publish)
-│   ├── server.zig        # HTTP routing, uploads, static assets, and comments API
+│   ├── main.zig          # CLI entry point (serve / publish / update)
+│   ├── server.zig        # HTTP routing, uploads, updates, static assets, and edit/comment APIs
 │   ├── view.zig          # View layer entry, static assets, and CSP response dispatch
 │   ├── view/             # View submodules (types / html / directory / page)
-│   ├── comments.zig      # Append-only JSONL comment store, ownership hash checks, and state folding
+│   ├── comments.zig      # Append-only JSONL comment store, suggestions, line shifting, and ownership checks
+│   ├── edits.zig         # Atomic file updates, optimistic locking, owner-only policy, revisions, and anchor replacement
 │   ├── upload.zig        # Pure Zig streaming extraction (zip / tar / tar.gz) and path validation
 │   ├── retention.zig     # Expiration parsing and periodic background cleanup
 │   ├── paths.zig         # Path safety validation and URL encoding/decoding
 │   └── protocol.zig      # Request headers, MIME detection, and Origin parsing
 └── web/                  # Frontend static assets (zero frameworks, no build step)
     ├── icon.svg          # Brand vector icon and favicon
-    ├── pages/            # Home workbench (paste.html)
+    ├── pages/            # Home workbench (paste.html) and HTML live preview sandbox (preview-frame.html)
     ├── styles/           # Warm paper / warm charcoal dark stylesheet (view.css)
-    └── scripts/          # Theme, viewer interactions, comment engine, and paste/upload scripts
+    └── scripts/          # Theme, viewer, polymorphic editor (editor.js), standalone diff (diff.js), comments, and paste scripts
 ```
 
 ## Security Model & Limits
@@ -160,9 +164,12 @@ location / {
 
 ## HTTP API
 
-### Publish a Share
+### Publish & Update Shares
 
-`POST /api/v1/shares` (main site only). Include `X-Zshare-Name`, and optionally `X-Zshare-Entry` and `X-Zshare-Expires-In` (decimal seconds, `0`–`31536000`; omitted or `0` means permanent). Send raw bytes directly in the request body without multipart encoding:
+- `POST /api/v1/shares` (main site only): include `X-Zshare-Name`, and optionally `X-Zshare-Entry`, `X-Zshare-Expires-In` (decimal seconds, `0`–`31536000`), and `X-Zshare-Edit-Policy` (`open` | `owner`). With `owner`, if neither `X-Zshare-Client-Secret` nor `X-Zshare-Edit-Token` is sent, the server generates an `edit_token` and returns it in the `201` JSON response.
+- `PUT /api/v1/shares/<date>/<uuid>/<name>`: in-place bundle or single-file update (used by `zshare update`), preserving URL, expiration, policy, comments, and revisions. Owner-only shares require `X-Zshare-Edit-Token` or the original `X-Zshare-Client-Secret`.
+
+Send raw bytes directly in the request body without multipart encoding:
 
 | `Content-Type` | Request Body |
 | --- | --- |
@@ -171,16 +178,28 @@ location / {
 | `application/x-tar` | TAR archive (used by the CLI when uploading directories) |
 | `application/gzip` | TAR.GZ archive |
 
-Returns `201` with `{"url":"…","entry_url":"…"}` on success. In the browser, append `?view=source` on the main site to view raw source, or `?download=1` to download the original file.
+Returns `201` (publish) or `200` (update) with `{"url":"…","entry_url":"…"}`. In the browser, append `?view=source` for raw source, `?view=diff` for the standalone revision diff workbench, or `?download=1` to download the original bytes.
 
-### Comments & Collaboration
+### In-Page Edits & Revision History
+
+Base path: `/api/v1/shares/<date>/<uuid>/<name>` (write endpoints enforce same-origin checks, `owner-only` policy, and `base_rev` optimistic locking):
+
+| Method & Path | Description |
+| --- | --- |
+| `PUT .../files/<relative>` | Atomically update a UTF-8 text file (`{"content","base_rev","author","summary"}`), saving a revision snapshot first |
+| `GET .../revisions?file=<rel>` | List snapshots, current `current_rev`, edit policy, and `can_edit` status |
+| `GET .../revisions/<rev_id>` | Fetch snapshot contents for diff comparison |
+| `POST .../revisions/<rev_id>/restore` | Restore a file to a previous snapshot (backing up the current version first) |
+
+### Comments & Suggestions
 
 Base path: `/api/v1/shares/<date>/<uuid>/<name>/comments` (same-origin main site only; write requests must include `Content-Type: application/json` and `X-Zshare-Client-Secret`):
 
 | Method & Path | Description |
 | --- | --- |
 | `GET .../comments?file=<rel>[&since=<seq>]` | Fetch file comments and latest `seq`; returns `204` if unchanged |
-| `POST .../comments` | Create a comment thread (supports `general`, `text` highlight, and `lines` range anchors); returns `201` |
+| `POST .../comments` | Create a comment thread (supports `general`, `text` highlight, `lines` range anchors, and optional `suggestion`); returns `201` |
 | `POST .../comments/<thread_id>/replies` | Reply to a comment thread; returns `201` |
+| `POST .../comments/<thread_id>/apply` | Replace the anchored text/lines with the suggestion or comment body, saving a snapshot and shifting downstream line anchors |
 | `PATCH .../comments/<thread_id>` | Mark as resolved or reopen (`{"resolved": true\|false}`) |
 | `DELETE .../comments/<thread_id>/<item_id>` | Delete a comment or thread authored by the caller (verified via `X-Zshare-Client-Secret` hash) |

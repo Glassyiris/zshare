@@ -13,14 +13,17 @@ pub const PageFlags = struct {
     renders_readme: bool,
     renders_csv: bool,
     renders_source: bool,
+    renders_diff: bool,
     renders_image: bool,
     fullscreen: bool,
+    editable_text: bool,
     highlights_code: bool,
     language: ?[]const u8,
 
     pub fn bodyClass(self: PageFlags) []const u8 {
         if (self.is_dir) return "dir-view";
         if (self.fullscreen) return "file-view html-view";
+        if (self.renders_diff) return "file-view diff-view";
         if (self.renders_markdown) return "file-view md-view";
         if (self.renders_csv) return "file-view csv-view";
         if (self.renders_source) return "file-view code-view";
@@ -31,6 +34,7 @@ pub const PageFlags = struct {
 
 pub fn writeHead(out: *Writer, filename: []const u8, flags: PageFlags) !void {
     try out.writeAll("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>");
+    if (flags.renders_diff) try out.writeAll("Diff · ");
     try html.escape(out, filename);
     try out.writeAll(" · zshare</title>");
     try out.writeAll("<link rel=\"icon\" type=\"image/svg+xml\" href=\"" ++ types.asset_prefix ++ "icon.svg\">");
@@ -52,6 +56,12 @@ pub fn writeHead(out: *Writer, filename: []const u8, flags: PageFlags) !void {
         }
     }
     try out.writeAll("<script defer src=\"" ++ types.asset_prefix ++ "view.js\"></script>");
+    if (flags.editable_text) {
+        try out.writeAll("<script defer src=\"" ++ types.asset_prefix ++ "editor.js\"></script>");
+    }
+    if (flags.renders_diff) {
+        try out.writeAll("<script defer src=\"" ++ types.asset_prefix ++ "diff.js\"></script>");
+    }
     try out.writeAll("<script defer src=\"" ++ types.asset_prefix ++ "comments.js\"></script></head>");
 }
 
@@ -109,14 +119,24 @@ pub fn writeTopbar(
         try out.writeAll("<div class=\"segmented\" role=\"group\" aria-label=\"View mode\">");
         try html.actionLink(out, url_prefix, encoded, "", "Preview", mode == .preview, "seg-btn");
         try html.actionLink(out, url_prefix, encoded, "?view=source", "Source", mode == .source, "seg-btn");
+        try html.actionLink(out, url_prefix, encoded, "?view=diff", "Diff", mode == .diff, "seg-btn");
+        try out.writeAll("</div>");
+    } else if (!flags.is_dir and info.text()) {
+        try out.writeAll("<div class=\"segmented\" role=\"group\" aria-label=\"View mode\">");
+        try html.actionLink(out, url_prefix, encoded, "", "Code", mode == .preview, "seg-btn");
+        try html.actionLink(out, url_prefix, encoded, "?view=diff", "Diff", mode == .diff, "seg-btn");
         try out.writeAll("</div>");
     }
     if (flags.renders_markdown) {
         try out.writeAll("<button type=\"button\" id=\"wide-toggle\" class=\"tool-btn hide-sm\" title=\"Toggle reading width (w)\" aria-pressed=\"false\">" ++ icons.wide ++ "<span>Wide</span></button>");
         try out.writeAll("<button type=\"button\" id=\"size-toggle\" class=\"tool-btn hide-sm\" title=\"Cycle reading font size\">Aa</button>");
         try out.writeAll("<button type=\"button\" id=\"zen-toggle\" class=\"tool-btn hide-sm\" title=\"Presentation mode (f)\" aria-pressed=\"false\">" ++ icons.present ++ "<span>Present</span></button>");
-    } else if (flags.renders_source or flags.renders_csv) {
+    } else if (flags.renders_source or flags.renders_csv or flags.renders_diff) {
         try out.writeAll("<button type=\"button\" id=\"wide-toggle\" class=\"tool-btn hide-sm\" title=\"Toggle wide canvas\">" ++ icons.wide ++ "</button>");
+    }
+    if (flags.editable_text) {
+        try out.writeAll("<button type=\"button\" id=\"edit-toggle\" class=\"tool-btn\" title=\"Edit file (e)\">" ++ icons.edit ++ "<span class=\"hide-sm\">Edit</span></button>");
+        try out.writeAll("<button type=\"button\" id=\"history-toggle\" class=\"tool-btn hide-sm\" title=\"Revision history\">" ++ icons.history ++ "<span>History</span></button>");
     }
     try out.writeAll("<button type=\"button\" id=\"comments-toggle\" class=\"tool-btn\" aria-pressed=\"false\" title=\"Comments (m)\">" ++ icons.comment ++ "<span class=\"hide-sm\">Comments</span><span id=\"comments-badge\" class=\"badge-count\" hidden>0</span></button>");
     if (!flags.is_dir) {
@@ -129,7 +149,39 @@ pub fn writeTopbar(
     if (!flags.is_dir) {
         try writeSidebarPopover(out, gpa, io, root, url_prefix, name, relative, encoded, filename, info, mode, meta);
     }
+    if (flags.editable_text) {
+        try out.writeAll(
+            \\<div id="edit-bar" class="edit-bar" hidden role="region" aria-label="Document editing controls">
+            \\<div class="edit-bar-left">
+            \\<span id="edit-bar-title" class="edit-bar-title">Editing</span>
+            \\<span id="edit-dirty-dot" class="dirty-dot" hidden title="Unsaved changes">Unsaved</span>
+            \\<span id="edit-policy-pill" class="lang-pill" hidden>Owner-only</span>
+            \\<div id="edit-mode-slot" class="segmented" role="tablist" aria-label="Editor view mode"></div>
+            \\<span id="edit-metrics" class="meta-item hide-sm"></span>
+            \\</div>
+            \\<div class="edit-bar-right">
+            \\<input type="text" id="edit-summary" class="name-input edit-summary-input" maxlength="160" placeholder="Change summary (optional)…">
+            \\<button type="button" id="edit-cancel" class="tool-btn">Cancel</button>
+            \\<button type="button" id="edit-save" class="btn-primary">Save</button>
+            \\</div></div>
+        );
+    }
+    if (flags.editable_text or flags.renders_diff) {
+        try out.writeAll(
+            \\<div id="unlock-bar" class="unlock-bar" hidden role="region" aria-label="Unlock owner edits">
+            \\<div class="unlock-bar-inner">
+            \\<span class="unlock-bar-msg"><strong>Owner-only share</strong> · Enter edit token to unlock editing in this browser</span>
+            \\<form id="unlock-form" class="unlock-inline-form">
+            \\<input type="password" id="unlock-token-input" class="name-input" placeholder="Paste edit token…" autocomplete="off" required>
+            \\<button type="submit" class="btn-primary">Unlock</button>
+            \\<button type="button" id="unlock-close" class="icon-btn" aria-label="Dismiss">&times;</button>
+            \\</form></div></div>
+        );
+    }
     try out.writeAll("<main class=\"stage\">");
+    if (flags.editable_text) {
+        try out.writeAll("<div id=\"edit-context-banner\" class=\"edit-context-banner\" hidden></div>");
+    }
 }
 
 pub fn writeNoticeCard(
@@ -276,6 +328,51 @@ pub fn writeCodeBody(
     );
 }
 
+pub fn writeDiffBody(
+    out: *Writer,
+    filename: []const u8,
+    language: ?[]const u8,
+    size: u64,
+    meta: types.ShareMeta,
+    bytes: []const u8,
+) !void {
+    try out.writeAll("<section class=\"diff-shell\"><div class=\"diff-bar\"><div class=\"diff-bar-left\"><span class=\"code-filename\">");
+    try html.escape(out, filename);
+    try out.writeAll("</span>");
+    if (language) |lang| try out.print("<span class=\"lang-pill\">{s}</span>", .{lang});
+    try out.print("<span class=\"meta-item hide-sm\">{f}</span>", .{types.HumanSize{ .bytes = size }});
+    if (meta.expires_at) |exp| {
+        try out.print("<span class=\"meta-expiry\" data-expires-at=\"{d}\"></span>", .{exp});
+    }
+    try out.writeAll(
+        \\</div><div class="diff-bar-right">
+        \\<div class="diff-stats" id="diff-stats" aria-live="polite"></div>
+        \\<div class="segmented" role="group" aria-label="Diff layout">
+        \\<button type="button" id="diff-layout-split" class="seg-btn" aria-pressed="true">Split</button>
+        \\<button type="button" id="diff-layout-unified" class="seg-btn" aria-pressed="false">Unified</button>
+        \\</div>
+        \\<button type="button" id="diff-context-btn" class="tool-btn" aria-pressed="false" title="Show full file or changed hunks only">Full file</button>
+        \\<button type="button" id="diff-wrap-btn" class="tool-btn" aria-pressed="false" title="Toggle line wrap (w)">Wrap</button>
+        \\<button type="button" id="diff-restore-btn" class="tool-btn primary-soft" hidden title="Restore left revision">Restore</button>
+        \\</div></div>
+        \\<div class="diff-compare-bar">
+        \\<label class="diff-select-field"><span>From</span><span class="select-wrap"><select id="diff-from" class="diff-select" aria-label="Base revision"></select><svg class="select-chevron" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4 4 4-4"/></svg></span></label>
+        \\<button type="button" id="diff-swap" class="icon-btn diff-swap-btn" title="Swap revisions" aria-label="Swap revisions">&#8644;</button>
+        \\<label class="diff-select-field"><span>To</span><span class="select-wrap"><select id="diff-to" class="diff-select" aria-label="Target revision"></select><svg class="select-chevron" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4 4 4-4"/></svg></span></label>
+        \\<span id="diff-policy-note" class="meta-item diff-policy-note"></span>
+        \\</div>
+        \\<div id="diff-meta-strip" class="diff-meta-strip" hidden></div>
+        \\<div id="diff-paste-box" class="diff-paste-box" hidden>
+        \\<div class="diff-paste-head"><span>Paste text to compare against this document</span><button type="button" id="diff-paste-clear" class="mini-btn">Clear</button></div>
+        \\<textarea id="diff-paste-input" class="diff-paste-input" spellcheck="false" placeholder="Paste modified or original content here to see a live side-by-side diff…"></textarea>
+        \\</div>
+        \\<div id="diff-stage" class="diff-stage"><p class="rail-empty">Loading revisions…</p></div>
+        \\<textarea hidden id="diff-current-input">
+    );
+    try html.escape(out, bytes);
+    try out.writeAll("</textarea></section>");
+}
+
 pub fn writeFooterOverlays(out: *Writer, flags: PageFlags) !void {
     try out.writeAll("<aside id=\"comments-drawer\" class=\"comments-drawer\" hidden aria-label=\"Comments\">");
     try out.writeAll("<div class=\"comments-drawer-head\"><div class=\"comments-drawer-title\">" ++ icons.comment ++ "<span>Comments</span></div><div class=\"comments-drawer-controls\">");
@@ -314,11 +411,25 @@ pub fn writeFooterOverlays(out: *Writer, flags: PageFlags) !void {
             \\</div>
         );
     }
+    if (flags.editable_text) {
+        try out.writeAll(
+            \\<aside id="history-drawer" class="comments-drawer history-drawer" hidden aria-label="Revision history">
+            \\<div class="comments-drawer-head"><div class="comments-drawer-title">
+        ++ icons.history ++
+            \\<span>Revision history</span></div>
+            \\<div class="comments-drawer-controls">
+            \\<button type="button" id="history-close" class="icon-btn" aria-label="Close history" title="Close (Esc)">&times;</button>
+            \\</div></div>
+            \\<div id="history-body" class="comments-drawer-body history-body"></div>
+            \\</aside>
+        );
+    }
     try out.writeAll(
         \\<dialog id="shortcuts-dialog" class="modal" aria-label="Keyboard shortcuts">
         \\<div class="modal-head"><h2>Keyboard shortcuts</h2><button type="button" id="shortcuts-close" class="icon-btn" aria-label="Close">&times;</button></div>
         \\<dl class="shortcuts-list">
         \\<div><dt><kbd>[</kbd> / <kbd>b</kbd></dt><dd>Toggle files sidebar</dd></div>
+        \\<div><dt><kbd>e</kbd></dt><dd>Edit document (text files)</dd></div>
         \\<div><dt><kbd>m</kbd></dt><dd>Toggle comments panel</dd></div>
         \\<div><dt><kbd>t</kbd></dt><dd>Switch light / dark theme</dd></div>
         \\<div><dt><kbd>w</kbd></dt><dd>Toggle wide reading or line wrap</dd></div>
@@ -365,6 +476,10 @@ fn writeSidebarPopover(
     if (info.hasSourceView()) {
         try html.actionLink(out, url_prefix, encoded, "", "Preview", mode == .preview, "drawer-btn");
         try html.actionLink(out, url_prefix, encoded, "?view=source", "Source", mode == .source, "drawer-btn");
+        try html.actionLink(out, url_prefix, encoded, "?view=diff", "Diff", mode == .diff, "drawer-btn");
+    } else if (info.text()) {
+        try html.actionLink(out, url_prefix, encoded, "", "Code", mode == .preview, "drawer-btn");
+        try html.actionLink(out, url_prefix, encoded, "?view=diff", "Diff", mode == .diff, "drawer-btn");
     }
     try html.actionLink(out, url_prefix, encoded, "?download=1", "Download", false, "drawer-btn");
     try out.writeAll("<button type=\"button\" class=\"drawer-btn\" data-copy-link>Copy link</button>");

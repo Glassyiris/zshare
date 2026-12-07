@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Preview</title>
+</head>
+<body>
+<script>
+window.addEventListener('message', function (ev) {
+  if (!ev.data || ev.data.type !== 'zshare-html-preview' || typeof ev.data.html !== 'string') return;
+  var doc = new DOMParser().parseFromString(ev.data.html, 'text/html');
+  var scripts = doc.querySelectorAll('script, noscript, iframe, object, embed, meta[http-equiv]');
+  for (var i = 0; i < scripts.length; i++) scripts[i].remove();
+  var head = document.head;
+  var oldStyles = head.querySelectorAll('style[data-zshare-live]');
+  for (var j = 0; j < oldStyles.length; j++) oldStyles[j].remove();
+  var newStyles = doc.querySelectorAll('style');
+  for (var k = 0; k < newStyles.length; k++) {
+    var st = document.createElement('style');
+    st.setAttribute('data-zshare-live', '1');
+    st.textContent = newStyles[k].textContent || '';
+    head.appendChild(st);
+  }
+  document.body.className = doc.body ? doc.body.className : '';
+  document.body.setAttribute('style', (doc.body && doc.body.getAttribute('style')) || '');
+  document.body.innerHTML = doc.body ? doc.body.innerHTML : '';
+});
+window.parent.postMessage({ type: 'zshare-html-preview-ready' }, '*');
+</script>
+</body>
+</html>

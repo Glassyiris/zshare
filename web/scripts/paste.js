@@ -28,6 +28,21 @@
 
   const MAX_TEXT = 2 * 1024 * 1024;
   const MAX_WIRE = 128 * 1024 * 1024;
+  const SECRET_KEY = 'zshare-client-secret';
+
+  function getClientSecret() {
+    try {
+      let s = localStorage.getItem(SECRET_KEY) || '';
+      if (s.length >= 32) return s;
+      const bytes = new Uint8Array(24);
+      crypto.getRandomValues(bytes);
+      s = [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
+      localStorage.setItem(SECRET_KEY, s);
+      return s;
+    } catch {
+      return '';
+    }
+  }
 
   let mode = 'write';
   let chosenFile = null;
@@ -246,12 +261,18 @@
     const fields = new FormData(form);
     const shareName = (fields.get('name') || '').trim() || 'Untitled';
     const expiresIn = fields.get('expires-in') ?? '0';
+    const ownerOnly = fields.get('owner-only') === '1';
 
     let body;
     const headers = {
       'X-Zshare-Name': encodeURIComponent(shareName),
       'X-Zshare-Expires-In': expiresIn,
     };
+    if (ownerOnly) {
+      headers['X-Zshare-Edit-Policy'] = 'owner';
+      const secret = getClientSecret();
+      if (secret) headers['X-Zshare-Client-Secret'] = secret;
+    }
 
     if (mode === 'upload') {
       if (!chosenFile) {

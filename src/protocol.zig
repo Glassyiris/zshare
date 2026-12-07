@@ -9,10 +9,14 @@ pub const entry_header = "x-zshare-entry";
 pub const filename_header = "x-zshare-filename";
 pub const expires_header = "x-zshare-expires-in";
 pub const client_secret_header = "x-zshare-client-secret";
+pub const edit_policy_header = "x-zshare-edit-policy";
+pub const edit_token_header = "x-zshare-edit-token";
 
 pub const Share = struct {
     url: []const u8,
     entry_url: []const u8,
+    edit_policy: ?[]const u8 = null,
+    edit_token: ?[]const u8 = null,
 };
 
 pub fn mime(kind: upload.Kind) []const u8 {

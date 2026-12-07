@@ -13,9 +13,12 @@ pub fn build(b: *std.Build) void {
     // Frontend assets live cleanly under web/ and are embedded at compile time.
     const web_assets = .{
         .{ "paste_html", "web/pages/paste.html" },
+        .{ "preview_frame_html", "web/pages/preview-frame.html" },
         .{ "view_css", "web/styles/view.css" },
         .{ "theme_js", "web/scripts/theme.js" },
         .{ "view_js", "web/scripts/view.js" },
+        .{ "editor_js", "web/scripts/editor.js" },
+        .{ "diff_js", "web/scripts/diff.js" },
         .{ "comments_js", "web/scripts/comments.js" },
         .{ "paste_js", "web/scripts/paste.js" },
         .{ "icon_svg", "web/icon.svg" },

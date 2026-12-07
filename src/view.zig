@@ -1,6 +1,7 @@
 const std = @import("std");
 const paths = @import("paths.zig");
 const protocol = @import("protocol.zig");
+const edits = @import("edits.zig");
 const types = @import("view/types.zig");
 const html = @import("view/html.zig");
 const directory = @import("view/directory.zig");
@@ -39,6 +40,8 @@ const assets = .{
     .{ "theme.js", "text/javascript; charset=utf-8", @embedFile("theme_js") },
     .{ "view.css", "text/css; charset=utf-8", @embedFile("view_css") },
     .{ "view.js", "text/javascript; charset=utf-8", @embedFile("view_js") },
+    .{ "editor.js", "text/javascript; charset=utf-8", @embedFile("editor_js") },
+    .{ "diff.js", "text/javascript; charset=utf-8", @embedFile("diff_js") },
     .{ "comments.js", "text/javascript; charset=utf-8", @embedFile("comments_js") },
     .{ "paste.js", "text/javascript; charset=utf-8", @embedFile("paste_js") },
     .{ "marked.js", "text/javascript; charset=utf-8", @embedFile("marked_js") },
@@ -51,8 +54,26 @@ const assets = .{
     .{ "icon.svg", "image/svg+xml", @embedFile("icon_svg") },
 };
 
+const preview_frame_csp: Header = .{
+    .name = "content-security-policy",
+    .value = "sandbox allow-scripts; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; script-src 'sha256-tnlffmiynBy1r83CB12tZbOuy+jZ1O1WQi114WJmFfU='; style-src 'unsafe-inline'; img-src data:; font-src data:",
+};
+
 pub fn asset(req: *Request, target: []const u8) !bool {
     const path = std.mem.sliceTo(target, '?');
+    if (std.mem.eql(u8, path, types.asset_prefix ++ "preview-frame.html")) {
+        if (try reading(req)) {
+            try req.respond(@embedFile("preview_frame_html"), .{
+                .keep_alive = false,
+                .extra_headers = &.{
+                    html_mime,
+                    .{ .name = "x-content-type-options", .value = "nosniff" },
+                    preview_frame_csp,
+                },
+            });
+        }
+        return true;
+    }
     inline for (assets) |entry| {
         if (std.mem.eql(u8, path, types.asset_prefix ++ entry[0])) {
             if (try reading(req)) {
@@ -127,8 +148,8 @@ pub fn show(
     // Allow connect-src solely to main_origin for same-origin comments API; sandboxed HTML iframes remain opaque-origin.
     const csp = try std.fmt.allocPrint(
         gpa,
-        "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; connect-src {s}; script-src {s}{s}; style-src {s}{s}; img-src {s}{s} {s}{s} data:; frame-src {s}{s}",
-        .{ site.main_origin, site.main_origin, types.asset_prefix, site.main_origin, types.asset_prefix, site.main_origin, types.asset_prefix, site.content_base, url_prefix, site.content_base, url_prefix },
+        "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; connect-src {s}; script-src {s}{s}; style-src {s}{s}; img-src {s}{s} {s}{s} data:; frame-src {s}{s} {s}{s}preview-frame.html",
+        .{ site.main_origin, site.main_origin, types.asset_prefix, site.main_origin, types.asset_prefix, site.main_origin, types.asset_prefix, site.content_base, url_prefix, site.content_base, url_prefix, site.main_origin, types.asset_prefix },
     );
     defer gpa.free(csp);
     const headers = private(2, .{ html_mime, .{ .name = "content-security-policy", .value = csp } });
@@ -144,15 +165,32 @@ pub fn show(
     const renders_markdown = !is_dir and mode == .preview and info.preview == .markdown and stat.size <= types.text_limit;
     const renders_readme = is_dir and readme != null;
     const renders_csv = !is_dir and mode == .preview and info.preview == .csv and stat.size <= types.text_limit;
-    const renders_source = !is_dir and info.text() and !renders_markdown and !renders_csv and (mode == .source or info.preview == .code) and stat.size <= types.text_limit;
+    const renders_diff = !is_dir and mode == .diff and info.text() and stat.size <= types.text_limit;
+    const renders_source = !is_dir and info.text() and !renders_markdown and !renders_csv and !renders_diff and (mode == .source or info.preview == .code) and stat.size <= types.text_limit;
+    const text_bytes: ?[]u8 = if (!is_dir and (renders_markdown or renders_csv or renders_source or renders_diff)) blk: {
+        const file = try root.openFile(io, relative, .{ .follow_symlinks = false });
+        defer file.close(io);
+        var reader = file.reader(io, &.{});
+        const bytes = try reader.interface.readAlloc(gpa, @intCast(stat.size));
+        if (!std.unicode.utf8ValidateSlice(bytes)) {
+            gpa.free(bytes);
+            break :blk null;
+        }
+        break :blk bytes;
+    } else null;
+    defer if (text_bytes) |b| gpa.free(b);
+
+    const editable_text = text_bytes != null and !renders_diff;
     const flags: page.PageFlags = .{
         .is_dir = is_dir,
         .renders_markdown = renders_markdown,
         .renders_readme = renders_readme,
         .renders_csv = renders_csv,
         .renders_source = renders_source,
+        .renders_diff = renders_diff,
         .renders_image = !is_dir and mode == .preview and info.preview == .image,
         .fullscreen = !is_dir and mode == .preview and info.preview == .html,
+        .editable_text = editable_text,
         .highlights_code = renders_markdown or renders_readme or (renders_source and info.language != null and stat.size <= 256 * 1024),
         .language = info.language,
     };
@@ -164,8 +202,16 @@ pub fn show(
     } else relative;
     defer if (renders_readme and relative.len != 0) gpa.free(comment_file);
 
-    const comment_api = try std.fmt.allocPrint(gpa, "{s}{s}comments", .{ protocol.endpoint, url_prefix });
+    const share_api = try std.fmt.allocPrint(gpa, "{s}{s}", .{ protocol.endpoint, url_prefix[0 .. url_prefix.len - 1] });
+    defer gpa.free(share_api);
+    const comment_api = try std.fmt.allocPrint(gpa, "{s}/comments", .{share_api});
     defer gpa.free(comment_api);
+
+    var rev_buf: [16]u8 = undefined;
+    const file_rev: ?[]const u8 = if (text_bytes) |b| blk: {
+        rev_buf = edits.computeRev(b);
+        break :blk &rev_buf;
+    } else null;
 
     var doc: Writer.Allocating = .init(gpa);
     defer doc.deinit();
@@ -176,6 +222,13 @@ pub fn show(
     try html.escape(out, comment_api);
     try out.writeAll("\" data-comment-file=\"");
     try html.escape(out, comment_file);
+    try out.writeAll("\" data-edit-api=\"");
+    try html.escape(out, share_api);
+    try out.writeAll("\" data-edit-policy=\"");
+    try html.escape(out, meta.edit_policy);
+    if (file_rev) |rev| {
+        try out.print("\" data-file-rev=\"{s}", .{rev});
+    }
     try out.writeAll("\">");
 
     if (flags.fullscreen) {
@@ -200,15 +253,9 @@ pub fn show(
         try out.writeAll("<section class=\"paper-card notice-card\"><p>This file has no text source. Use Preview or Download.</p></section>");
     } else if (stat.size > types.text_limit) {
         try page.writeNoticeCard(out, url_prefix, encoded, "File too large for inline preview", stat.size, "Exceeds the 2 MiB inline preview limit.", "Download full file");
-    } else {
-        const file = try root.openFile(io, relative, .{ .follow_symlinks = false });
-        defer file.close(io);
-        var reader = file.reader(io, &.{});
-        const bytes = try reader.interface.readAlloc(gpa, @intCast(stat.size));
-        defer gpa.free(bytes);
-
-        if (!std.unicode.utf8ValidateSlice(bytes)) {
-            try out.writeAll("<section class=\"paper-card notice-card\"><p>This file is not valid UTF-8. Download it to view the original bytes.</p></section>");
+    } else if (text_bytes) |bytes| {
+        if (flags.renders_diff) {
+            try page.writeDiffBody(out, filename, info.language, stat.size, meta, bytes);
         } else if (flags.renders_markdown) {
             try page.writeMarkdownBody(out, site, url_prefix, name, encoded, stat.size, meta, bytes);
         } else if (flags.renders_csv) {
@@ -216,6 +263,8 @@ pub fn show(
         } else {
             try page.writeCodeBody(out, filename, info.language, stat.size, meta, bytes);
         }
+    } else {
+        try out.writeAll("<section class=\"paper-card notice-card\"><p>This file is not valid UTF-8. Download it to view the original bytes.</p></section>");
     }
 
     try out.writeAll("</main>");
