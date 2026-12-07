@@ -1205,6 +1205,33 @@ textarea:focus-visible {
   font-size: 0.88em;
 }
 
+/* KaTeX Math Rendering */
+:is(article#markdown, .md-live-article) .math-inline .katex {
+  font-size: 1.05em;
+  color: var(--ink);
+}
+
+:is(article#markdown, .md-live-article) .math-block {
+  margin: 1.35em 0;
+  padding: 0.35rem 0.25rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+:is(article#markdown, .md-live-article) .math-block .katex-display {
+  margin: 0;
+  color: var(--ink);
+}
+
+:is(article#markdown, .md-live-article) .math-inline .katex-error,
+:is(article#markdown, .md-live-article) .math-block .katex-error {
+  color: var(--caution);
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+}
+
 /* ---------- Zen / Presentation Mode ---------- */
 
 :root[data-zen="1"] .topbar,
@@ -4441,6 +4468,7 @@ mark.diff-word-add {
   .code-block,
   .table-wrap,
   .admonition,
+  .math-block,
   article#markdown img {
     break-inside: avoid;
   }

@@ -461,12 +461,244 @@
     return html;
   }
 
+  function extractMath(markdown) {
+    const entries = [];
+    if (!markdown || (!markdown.includes('$') && !markdown.includes('\\(') && !markdown.includes('\\['))) {
+      return { text: markdown, entries };
+    }
+    const len = markdown.length;
+    let out = '';
+    let i = 0;
+
+    function pushEntry(tex, display) {
+      const idx = entries.length;
+      entries.push({ tex, display });
+      return `\uE000ZMATH${display ? 'D' : 'I'}${idx}\uE001`;
+    }
+
+    function isAtLineStart(pos) {
+      return pos === 0 || markdown[pos - 1] === '\n';
+    }
+
+    while (i < len) {
+      // Skip fenced code blocks (``` or ~~~) at start of line
+      if (isAtLineStart(i)) {
+        const fenceMatch = markdown.slice(i).match(/^[ \t]{0,3}(`{3,}|~{3,})[^\n]*(?:\n|$)/);
+        if (fenceMatch) {
+          const fenceChar = fenceMatch[1][0];
+          const fenceLen = fenceMatch[1].length;
+          const closeRe = new RegExp(`\\n[ \\t]{0,3}${fenceChar}{${fenceLen},}[ \\t]*(?:\\n|$)`);
+          const afterOpen = i + fenceMatch[0].length;
+          const rest = markdown.slice(afterOpen);
+          const closeMatch = rest.match(closeRe);
+          const end = closeMatch ? afterOpen + closeMatch.index + closeMatch[0].length : len;
+          out += markdown.slice(i, end);
+          i = end;
+          continue;
+        }
+      }
+
+      const ch = markdown[i];
+
+      // Skip inline backtick code spans
+      if (ch === '`') {
+        let ticks = 1;
+        while (i + ticks < len && markdown[i + ticks] === '`') ticks++;
+        const delim = '`'.repeat(ticks);
+        const close = markdown.indexOf(delim, i + ticks);
+        if (close !== -1) {
+          out += markdown.slice(i, close + ticks);
+          i = close + ticks;
+          continue;
+        }
+        out += delim;
+        i += ticks;
+        continue;
+      }
+
+      // Escaped dollar or backslash-escaped math delimiter
+      if (ch === '\\' && i + 1 < len) {
+        const next = markdown[i + 1];
+        if (next === '$') {
+          out += '\\$';
+          i += 2;
+          continue;
+        }
+        // Display math: \[ ... \]
+        if (next === '[') {
+          const close = markdown.indexOf('\\]', i + 2);
+          if (close !== -1) {
+            const inner = markdown.slice(i + 2, close);
+            const trimmed = inner.trim();
+            if (trimmed && (inner.includes('\n') || /[\\=^_{}]/.test(trimmed))) {
+              out += pushEntry(trimmed, true);
+              i = close + 2;
+              continue;
+            }
+          }
+        }
+        // Inline math: \( ... \)
+        if (next === '(') {
+          const close = markdown.indexOf('\\)', i + 2);
+          if (close !== -1) {
+            const inner = markdown.slice(i + 2, close);
+            const trimmed = inner.trim();
+            if (trimmed && !inner.includes('\n\n') && /[\\=^_{}]/.test(trimmed)) {
+              out += pushEntry(trimmed, false);
+              i = close + 2;
+              continue;
+            }
+          }
+        }
+        out += ch;
+        i++;
+        continue;
+      }
+
+      // Display math: $$ ... $$
+      if (ch === '$' && markdown[i + 1] === '$') {
+        let j = i + 2;
+        let found = -1;
+        while (j < len) {
+          if (markdown[j] === '\\' && j + 1 < len) { j += 2; continue; }
+          if (markdown[j] === '$' && markdown[j + 1] === '$') { found = j; break; }
+          j++;
+        }
+        if (found !== -1) {
+          const inner = markdown.slice(i + 2, found).trim();
+          if (inner) {
+            out += pushEntry(inner, true);
+            i = found + 2;
+            continue;
+          }
+        }
+        out += '$$';
+        i += 2;
+        continue;
+      }
+
+      // Inline math: $ ... $ (single-line, Pandoc / GitHub rules to avoid false positives on currency)
+      if (ch === '$' && i + 1 < len) {
+        const afterOpen = markdown[i + 1];
+        if (afterOpen !== '$' && afterOpen !== ' ' && afterOpen !== '\t' && afterOpen !== '\n') {
+          let j = i + 1;
+          let found = -1;
+          while (j < len) {
+            if (markdown[j] === '\\' && j + 1 < len) { j += 2; continue; }
+            if (markdown[j] === '\n') break;
+            if (markdown[j] === '`') break;
+            if (markdown[j] === '$') {
+              const beforeClose = markdown[j - 1];
+              const afterClose = j + 1 < len ? markdown[j + 1] : '';
+              if (
+                beforeClose !== ' ' &&
+                beforeClose !== '\t' &&
+                beforeClose !== '\n' &&
+                !/[0-9]/.test(afterClose)
+              ) {
+                found = j;
+                break;
+              }
+            }
+            j++;
+          }
+          if (found !== -1) {
+            const inner = markdown.slice(i + 1, found);
+            if (inner.trim()) {
+              out += pushEntry(inner, false);
+              i = found + 1;
+              continue;
+            }
+          }
+        }
+      }
+
+      out += ch;
+      i++;
+    }
+
+    return { text: out, entries };
+  }
+
+  function renderKatexSafe(tex, el, displayMode) {
+    if (!window.katex) {
+      el.textContent = displayMode ? `$$${tex}$$` : `$${tex}$`;
+      return;
+    }
+    try {
+      window.katex.render(tex, el, {
+        displayMode,
+        throwOnError: true,
+        strict: 'ignore',
+        trust: false,
+      });
+    } catch (err) {
+      const span = document.createElement('span');
+      span.className = 'katex-error';
+      span.title = err?.message || 'Invalid LaTeX expression';
+      span.textContent = displayMode ? `$$${tex}$$` : `$${tex}$`;
+      el.replaceChildren(span);
+    }
+  }
+
+  function renderMathInTarget(target, entries) {
+    if (!entries.length) return;
+    const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.data.includes('\uE000ZMATH')) return NodeFilter.FILTER_REJECT;
+        if (node.parentElement?.closest('code, pre')) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    const textNodes = [];
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) textNodes.push(n);
+
+    const mathSentinelRe = /\uE000ZMATH([ID])(\d+)\uE001/g;
+    for (const node of textNodes) {
+      const str = node.data;
+      mathSentinelRe.lastIndex = 0;
+      let match;
+      let cursor = 0;
+      const frag = document.createDocumentFragment();
+      let singleBlockEl = null;
+
+      while ((match = mathSentinelRe.exec(str)) !== null) {
+        if (match.index > cursor) {
+          frag.append(document.createTextNode(str.slice(cursor, match.index)));
+        }
+        const entry = entries[Number(match[2])];
+        if (entry) {
+          const el = document.createElement(entry.display ? 'div' : 'span');
+          el.className = entry.display ? 'math-block' : 'math-inline';
+          renderKatexSafe(entry.tex, el, entry.display);
+          frag.append(el);
+          if (entry.display && match.index === 0 && match[0].length === str.length) {
+            singleBlockEl = el;
+          }
+        }
+        cursor = match.index + match[0].length;
+      }
+      if (cursor < str.length) {
+        frag.append(document.createTextNode(str.slice(cursor)));
+      }
+
+      // Unwrap <p> when it solely contains a display math block
+      const parent = node.parentElement;
+      if (singleBlockEl && parent?.tagName === 'P' && parent.childNodes.length === 1) {
+        parent.replaceWith(singleBlockEl);
+      } else {
+        node.replaceWith(frag);
+      }
+    }
+  }
+
   function renderMarkdownInto(target, rawMarkdown, opts = {}) {
     if (!window.marked || !window.DOMPurify) {
       target.textContent = rawMarkdown;
       return;
     }
-    const html = parseMarkdownWithFootnotes(rawMarkdown);
+    const { text: mathSafeMarkdown, entries: mathEntries } = extractMath(rawMarkdown);
+    const html = parseMarkdownWithFootnotes(mathSafeMarkdown);
     const rawUrl = opts.rawUrl || target.dataset.rawUrl || location.href;
     const prefix = opts.sharePrefix || target.dataset.sharePrefix || '/';
     const raw = new URL(rawUrl, location.href);
@@ -560,6 +792,7 @@
     }
 
     target.replaceChildren(fragment);
+    renderMathInTarget(target, mathEntries);
 
     // Highlight fenced code blocks & wrap each with a crisp language + Copy header.
     for (const pre of target.querySelectorAll('pre')) {
@@ -567,6 +800,13 @@
       if (!code) continue;
       const rawText = code.textContent;
       const language = [...code.classList].find(name => name.startsWith('language-'))?.slice(9) || '';
+      if (window.katex && (language === 'math' || language === 'latex' || language === 'tex')) {
+        const block = document.createElement('div');
+        block.className = 'math-block';
+        renderKatexSafe(rawText.trim(), block, true);
+        pre.replaceWith(block);
+        continue;
+      }
       if (window.hljs && rawText.length <= 64 * 1024 && language && window.hljs.getLanguage(language)) {
         window.hljs.highlightElement(code);
       }

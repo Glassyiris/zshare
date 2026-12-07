@@ -48,6 +48,10 @@
             .url = "https://registry.npmjs.org/marked/-/marked-15.0.12.tgz",
             .hash = "N-V-__8AAKOQCwCCU6hN53txlnRK7jkX4_geoDWlh8lBHyY5",
         },
+        .katex = .{
+            .url = "https://registry.npmjs.org/katex/-/katex-0.16.22.tgz",
+            .hash = "N-V-__8AAJPKPABsfpK5VMJRJdYmsTNtsrhEUbLJXSKS48Ki",
+        },
     },
     // Specifies the set of files and directories that are included in this package.
     // Only files and directories listed here are included in the `hash` that

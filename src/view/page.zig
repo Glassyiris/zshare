@@ -41,8 +41,10 @@ pub fn writeHead(out: *Writer, filename: []const u8, flags: PageFlags) !void {
     try out.writeAll("<script src=\"" ++ types.asset_prefix ++ "theme.js\"></script>");
     try out.writeAll("<link rel=\"stylesheet\" href=\"" ++ types.asset_prefix ++ "view.css\">");
     if (flags.renders_markdown or flags.renders_readme) {
+        try out.writeAll("<link rel=\"stylesheet\" href=\"" ++ types.asset_prefix ++ "katex.css\">");
         try out.writeAll("<script defer src=\"" ++ types.asset_prefix ++ "marked.js\"></script>");
         try out.writeAll("<script defer src=\"" ++ types.asset_prefix ++ "purify.js\"></script>");
+        try out.writeAll("<script defer src=\"" ++ types.asset_prefix ++ "katex.js\"></script>");
     }
     if (flags.highlights_code) {
         try out.writeAll("<link id=\"hljs-light\" rel=\"stylesheet\" href=\"" ++ types.asset_prefix ++ "highlight.css\" media=\"(prefers-color-scheme: light)\">");

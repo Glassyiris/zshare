@@ -24,7 +24,7 @@
 | --- | --- |
 | **首页工作台** | 支持在线粘贴 Markdown / 代码 / 纯文本 / HTML（自动识别格式、`Ctrl/⌘ + Enter` 发布）与整页拖拽上传单文件或 `.zip` / `.tar` / `.tar.gz` 归档 |
 | **暖白纸面 & 深色主题** | 默认暖白纸面阅读质感，一键切换暖炭深色模式（`t`），统一同心圆角与无干扰排版 |
-| **Markdown 报告** | 客户端 `marked` + `DOMPurify` 安全清洗渲染；支持 GFM 表格、任务列表、脚注、Admonition 提示块、代码高亮与复制、目录大纲、宽屏、字号切换、演示模式与图片灯箱 |
+| **Markdown 报告** | 客户端 `marked` + `DOMPurify` 安全清洗渲染；内置离线 **KaTeX** 支持行内 `$...$`、块级 `$$...$$` 与 ` ```math ` LaTeX 数学公式；支持 GFM 表格、任务列表、脚注、Admonition 提示块、代码高亮与复制、目录大纲、宽屏、字号切换、演示模式与图片灯箱 |
 | **源码预览** | 内置 `highlight.js`（含 Zig、Dockerfile 等），支持无缝行号槽、`Wrap` 换行、`Copy code`、拖选多行或 `Shift + 点击` 生成 `#L10-L25` 锚点链接 |
 | **CSV / TSV 表格** | RFC 4180 完整解析，支持固定表头与行号列、点击表头按数值/文本排序、实时过滤（`/`）、单元格换行切换、一键复制为 TSV、分片加载大表及 `Preview / Source` 切换 |
 | **图片工作台** | 支持 PNG / JPEG / GIF / SVG / WebP / AVIF / ICO / BMP，自动展示分辨率与体积，支持棋盘格 / 纸面 / 暗色背景与 `Fit` / `100%` 缩放 |
@@ -52,7 +52,7 @@ docker run -d --name zshare --read-only \
 
 ### 从源码构建
 
-仅需 **Zig 0.17.1**，**零系统 C 动态库依赖、无需 `pkg-config`**。构建时自动拉取锁定版本的 `marked`、`DOMPurify` 与 `highlight.js` 并全部嵌入单二进制。
+仅需 **Zig 0.17.1**，**零系统 C 动态库依赖、无需 `pkg-config`**。构建时自动拉取锁定版本的 `marked`、`DOMPurify`、`highlight.js` 与 `KaTeX` 并全部嵌入单二进制。
 
 ```sh
 # 1. 编译与测试
