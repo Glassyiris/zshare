@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Request = std.http.Server.Request;
@@ -69,9 +70,10 @@ pub fn serve(io: Io, gpa: Allocator, env: *const std.process.Environ.Map) !void 
 
     const staging = try data.createDirPathOpen(io, ".staging", .{
         .permissions = .fromMode(0o700),
-        .open_options = .{ .follow_symlinks = false },
+        .open_options = .{ .iterate = true, .follow_symlinks = false },
     });
     defer staging.close(io);
+    sweepStaging(io, staging);
 
     const retired = try data.createDirPathOpen(io, ".expired", .{
         .permissions = .fromMode(0o700),
@@ -105,7 +107,7 @@ pub fn serve(io: Io, gpa: Allocator, env: *const std.process.Environ.Map) !void 
 
     var group: Io.Group = .init;
     defer group.cancel(io);
-    try group.concurrent(io, retention.run, .{ io, data, retired });
+    try group.concurrent(io, retention.run, .{ io, data, retired, &state.comment_locks });
 
     while (true) {
         try state.connections.wait(io);
@@ -123,9 +125,26 @@ pub fn serve(io: Io, gpa: Allocator, env: *const std.process.Environ.Map) !void 
     }
 }
 
+fn sweepStaging(io: Io, staging: Io.Dir) void {
+    var it = staging.iterate();
+    while (it.next(io) catch null) |entry| {
+        staging.deleteTree(io, entry.name) catch |err| {
+            log.warn("cleanup stale staging entry {s}: {s}", .{ entry.name, @errorName(err) });
+        };
+    }
+}
+
+fn applySocketTimeouts(stream: Io.net.Stream) void {
+    if (comptime builtin.os.tag == .windows) return;
+    const tv: std.posix.timeval = .{ .sec = 30, .usec = 0 };
+    std.posix.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, std.mem.asBytes(&tv)) catch {};
+    std.posix.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, std.posix.SO.SNDTIMEO, std.mem.asBytes(&tv)) catch {};
+}
+
 fn handleConnection(state: *State, stream: Io.net.Stream) void {
     defer state.connections.post(state.io);
     defer stream.close(state.io);
+    applySocketTimeouts(stream);
 
     var input_buffer: [16 * 1024]u8 = undefined;
     var output_buffer: [8 * 1024]u8 = undefined;
@@ -165,13 +184,13 @@ fn route(state: *State, req: *Request, gpa: Allocator) !void {
         return handleShareApi(state, req, gpa, route_path[protocol.endpoint.len..], query, expect);
     }
     if (req.head.method != .GET and req.head.method != .HEAD) return methodNotAllowed(req, "GET, HEAD");
-    if (from_main and eq(route_path, "/")) return view.home(req);
+    if (from_main and eq(route_path, "/")) return view.home(req, gpa, state.main_origin.url);
     if (from_main and try view.asset(req, gpa, req.head.target, state.main_origin.url)) return;
 
     // An external content host serves shares at the root; otherwise they live under {main}/raw.
     const content_path: ?[]const u8 = if (from_content)
         route_path
-    else if (std.mem.startsWith(u8, route_path, content_prefix))
+    else if (state.content_origin == null and std.mem.startsWith(u8, route_path, content_prefix))
         route_path[content_prefix.len..]
     else
         null;
@@ -272,10 +291,7 @@ fn openLiveShare(state: *State, req: *Request, id_path: []const u8, name: []cons
 }
 
 fn publish(state: *State, req: *Request, gpa: Allocator, expect: ?[]const u8) !void {
-    const origin = oneHeader(req, "origin") catch return problem(req, .bad_request, "duplicate Origin header");
-    if (origin) |value| {
-        if (!eq(value, state.main_origin.url)) return problem(req, .forbidden, "cross-origin publish is not allowed");
-    }
+    if (!try verifySameOriginWrite(state, req, false)) return;
 
     const length = req.head.content_length;
     if (req.head.transfer_encoding == .chunked and length != null) return problem(req, .bad_request, "ambiguous body framing");
@@ -544,10 +560,14 @@ fn parseShareApiRoute(gpa: Allocator, subpath: []const u8) !ShareApiRoute {
     return .{ .date = date, .uuid = uuid, .name = name, .resource = resource, .tail = parts.rest() };
 }
 
-fn readLimitedBody(req: *Request, gpa: Allocator, limit: usize) ![]const u8 {
+fn readLimitedBody(req: *Request, gpa: Allocator, limit: usize, expect: ?[]const u8) ![]const u8 {
     if (req.head.transfer_compression != .identity) return error.UnsupportedMediaType;
     if (req.head.content_length) |n| {
         if (n > limit) return error.PayloadTooLarge;
+    }
+    if (expect) |value| {
+        if (!std.ascii.eqlIgnoreCase(value, "100-continue")) return error.ExpectationFailed;
+        req.head.expect = value;
     }
     var buf: [4096]u8 = undefined;
     const reader = req.readerExpectContinue(&buf) catch return error.ReadFailed;
@@ -651,18 +671,19 @@ fn handleShareApi(state: *State, req: *Request, gpa: Allocator, subpath: []const
     };
 
     if (parsed.resource.len == 0) {
+        if (parsed.tail.len != 0) return problem(req, .not_found, "not found");
         if (req.head.method != .PUT) return methodNotAllowed(req, "PUT");
         return handleShareUpdate(state, req, gpa, parsed, expect);
     }
     if (eq(parsed.resource, "files")) {
         if (req.head.method != .PUT) return methodNotAllowed(req, "PUT");
-        return handleFileUpdate(state, req, gpa, parsed);
+        return handleFileUpdate(state, req, gpa, parsed, expect);
     }
     if (eq(parsed.resource, "revisions")) {
-        return handleRevisions(state, req, gpa, parsed, query);
+        return handleRevisions(state, req, gpa, parsed, query, expect);
     }
     if (eq(parsed.resource, "comments")) {
-        return handleComments(state, req, gpa, parsed, query);
+        return handleComments(state, req, gpa, parsed, query, expect);
     }
     return problem(req, .not_found, "not found");
 }
@@ -741,52 +762,54 @@ fn handleShareUpdate(state: *State, req: *Request, gpa: Allocator, parsed: Share
         else => return ioProblem(req, err),
     };
 
-    try lock.lock(io);
-    defer lock.unlock(io);
+    const json = blk: {
+        try lock.lock(io);
+        defer lock.unlock(io);
 
-    const open = (try openLiveShare(state, req, id_path, parsed.name, false)) orelse return;
-    defer open.close(io);
-    const policy = edits.loadPolicy(gpa, io, open.id_dir) catch |err| return ioProblem(req, err);
-    if (!edits.canEdit(policy, tokens.edit_token, tokens.client_secret)) {
-        return problem(req, .forbidden, "this share is owner-only; provide a valid edit token");
-    }
-
-    // If updating a single UTF-8 file in place, snapshot the previous version for History / Undo.
-    if (kind == .file) {
-        if (filename) |fname| {
-            if (edits.readTextFile(gpa, io, open.root, fname)) |old_bytes| {
-                defer gpa.free(old_bytes);
-                if (edits.readTextFile(gpa, io, dest, fname)) |new_bytes| {
-                    defer gpa.free(new_bytes);
-                    const old_rev = edits.computeRev(old_bytes);
-                    const new_rev = edits.computeRev(new_bytes);
-                    if (!std.mem.eql(u8, &old_rev, &new_rev)) {
-                        _ = edits.saveRevisionSnapshot(gpa, io, open.id_dir, fname, old_bytes, &old_rev, &new_rev, "CLI", "CLI update", open.now_ms) catch {};
-                    }
-                } else |_| {}
-            } else |_| {}
+        const open = (try openLiveShare(state, req, id_path, parsed.name, false)) orelse return;
+        defer open.close(io);
+        const policy = edits.loadPolicy(gpa, io, open.id_dir) catch |err| return ioProblem(req, err);
+        if (!edits.canEdit(policy, tokens.edit_token, tokens.client_secret)) {
+            return problem(req, .forbidden, "this share is owner-only; provide a valid edit token");
         }
-    }
 
-    // Swap old share directory to staging backup, move new files into place.
-    open.id_dir.rename(parsed.name, stage, "old", io) catch |err| return ioProblem(req, err);
-    stage.rename("files", open.id_dir, parsed.name, io) catch |err| {
-        stage.rename("old", open.id_dir, parsed.name, io) catch {};
-        return ioProblem(req, err);
+        // If updating a single UTF-8 file in place, snapshot the previous version for History / Undo.
+        if (kind == .file) {
+            if (filename) |fname| {
+                if (edits.readTextFile(gpa, io, open.root, fname)) |old_bytes| {
+                    defer gpa.free(old_bytes);
+                    if (edits.readTextFile(gpa, io, dest, fname)) |new_bytes| {
+                        defer gpa.free(new_bytes);
+                        const old_rev = edits.computeRev(old_bytes);
+                        const new_rev = edits.computeRev(new_bytes);
+                        if (!std.mem.eql(u8, &old_rev, &new_rev)) {
+                            _ = edits.saveRevisionSnapshot(gpa, io, open.id_dir, fname, old_bytes, &old_rev, &new_rev, "CLI", "CLI update", open.now_ms) catch {};
+                        }
+                    } else |_| {}
+                } else |_| {}
+            }
+        }
+
+        // Swap old share directory to staging backup, move new files into place.
+        open.id_dir.rename(parsed.name, stage, "old", io) catch |err| return ioProblem(req, err);
+        stage.rename("files", open.id_dir, parsed.name, io) catch |err| {
+            stage.rename("old", open.id_dir, parsed.name, io) catch {};
+            return ioProblem(req, err);
+        };
+
+        const root_url = try std.fmt.allocPrint(gpa, "{s}/{s}/{s}/{s}/", .{
+            state.main_origin.url, parsed.date, parsed.uuid, try paths.encode(gpa, parsed.name),
+        });
+        const entry_url = if (entry_path) |path|
+            try std.fmt.allocPrint(gpa, "{s}{s}", .{ root_url, try paths.encode(gpa, path) })
+        else
+            root_url;
+        break :blk try std.json.Stringify.valueAlloc(gpa, protocol.Share{
+            .url = root_url,
+            .entry_url = entry_url,
+            .edit_policy = if (policy.policy == .owner) policy.policy.label() else null,
+        }, .{ .emit_null_optional_fields = false });
     };
-
-    const root_url = try std.fmt.allocPrint(gpa, "{s}/{s}/{s}/{s}/", .{
-        state.main_origin.url, parsed.date, parsed.uuid, try paths.encode(gpa, parsed.name),
-    });
-    const entry_url = if (entry_path) |path|
-        try std.fmt.allocPrint(gpa, "{s}{s}", .{ root_url, try paths.encode(gpa, path) })
-    else
-        root_url;
-    const json = try std.json.Stringify.valueAlloc(gpa, protocol.Share{
-        .url = root_url,
-        .entry_url = entry_url,
-        .edit_policy = if (policy.policy == .owner) policy.policy.label() else null,
-    }, .{ .emit_null_optional_fields = false });
     try req.respond(json, .{ .status = .ok, .keep_alive = false, .extra_headers = &json_headers });
 }
 
@@ -797,44 +820,60 @@ const FileEditInput = struct {
     summary: ?[]const u8 = null,
 };
 
-fn handleFileUpdate(state: *State, req: *Request, gpa: Allocator, parsed: ShareApiRoute) !void {
+fn handleFileUpdate(state: *State, req: *Request, gpa: Allocator, parsed: ShareApiRoute, expect: ?[]const u8) !void {
     if (!try verifySameOriginWrite(state, req, true)) return;
     if (parsed.tail.len == 0) return problem(req, .bad_request, "missing target file path");
     const relative = paths.decode(gpa, parsed.tail) catch return problem(req, .bad_request, "invalid file path");
     if (!paths.relativeValid(relative)) return problem(req, .bad_request, "invalid file path");
 
     const tokens = extractAuthTokens(req, gpa) catch return problem(req, .bad_request, "duplicate auth header");
-    const body = readLimitedBody(req, gpa, edits.max_edit_wire) catch |err| return switch (err) {
+    const id_path = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ parsed.date, parsed.uuid });
+    const lock = &state.comment_locks[comments.shardIndex(parsed.uuid, state.comment_locks.len)];
+
+    // Pre-check share existence and owner-only authorization before buffering up to 2 MiB of body.
+    {
+        try lock.lock(state.io);
+        defer lock.unlock(state.io);
+        const pre = (try openLiveShare(state, req, id_path, parsed.name, false)) orelse return;
+        defer pre.close(state.io);
+        const pre_policy = edits.loadPolicy(gpa, state.io, pre.id_dir) catch |err| return ioProblem(req, err);
+        if (!edits.canEdit(pre_policy, tokens.edit_token, tokens.client_secret)) {
+            return problem(req, .forbidden, "this share is owner-only; unlock with the edit token to modify");
+        }
+    }
+
+    const body = readLimitedBody(req, gpa, edits.max_edit_wire, expect) catch |err| return switch (err) {
         error.PayloadTooLarge => problem(req, .payload_too_large, "file exceeds 2 MiB inline edit limit"),
         error.UnsupportedMediaType => problem(req, .unsupported_media_type, "Content-Encoding not supported"),
+        error.ExpectationFailed => problem(req, .expectation_failed, "Expect header not supported"),
         else => problem(req, .bad_request, "invalid request body"),
     };
     const input = (try parseJsonPayload(FileEditInput, gpa, req, body)) orelse return;
 
-    const id_path = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ parsed.date, parsed.uuid });
-    const lock = &state.comment_locks[comments.shardIndex(parsed.uuid, state.comment_locks.len)];
-    try lock.lock(state.io);
-    defer lock.unlock(state.io);
+    const out = blk: {
+        try lock.lock(state.io);
+        defer lock.unlock(state.io);
 
-    const open = (try openLiveShare(state, req, id_path, parsed.name, false)) orelse return;
-    defer open.close(state.io);
+        const open = (try openLiveShare(state, req, id_path, parsed.name, false)) orelse return;
+        defer open.close(state.io);
 
-    const policy = edits.loadPolicy(gpa, state.io, open.id_dir) catch |err| return ioProblem(req, err);
-    if (!edits.canEdit(policy, tokens.edit_token, tokens.client_secret)) {
-        return problem(req, .forbidden, "this share is owner-only; unlock with the edit token to modify");
-    }
+        const policy = edits.loadPolicy(gpa, state.io, open.id_dir) catch |err| return ioProblem(req, err);
+        if (!edits.canEdit(policy, tokens.edit_token, tokens.client_secret)) {
+            return problem(req, .forbidden, "this share is owner-only; unlock with the edit token to modify");
+        }
 
-    const author = edits.cleanAuthor(input.author);
-    const summary = edits.cleanSummary(input.summary, "Manual edit");
-    const res = edits.replaceTextFile(gpa, state.io, open.id_dir, open.root, relative, input.content, input.base_rev, author, summary, open.now_ms) catch |err|
-        return editProblem(req, err);
+        const author = edits.cleanAuthor(input.author);
+        const summary = edits.cleanSummary(input.summary, "Manual edit");
+        const res = edits.replaceTextFile(gpa, state.io, open.id_dir, open.root, relative, input.content, input.base_rev, author, summary, open.now_ms) catch |err|
+            return editProblem(req, err);
 
-    const out = try std.json.Stringify.valueAlloc(gpa, .{
-        .rev = res.new_rev[0..],
-        .size = res.size,
-        .revision_id = res.revision_id,
-        .ts = res.ts,
-    }, .{ .emit_null_optional_fields = false });
+        break :blk try std.json.Stringify.valueAlloc(gpa, .{
+            .rev = res.new_rev[0..],
+            .size = res.size,
+            .revision_id = res.revision_id,
+            .ts = res.ts,
+        }, .{ .emit_null_optional_fields = false });
+    };
     return req.respond(out, .{ .status = .ok, .keep_alive = false, .extra_headers = &json_headers });
 }
 
@@ -843,7 +882,7 @@ const RestoreInput = struct {
     author: ?[]const u8 = null,
 };
 
-fn handleRevisions(state: *State, req: *Request, gpa: Allocator, parsed: ShareApiRoute, query: []const u8) !void {
+fn handleRevisions(state: *State, req: *Request, gpa: Allocator, parsed: ShareApiRoute, query: []const u8, expect: ?[]const u8) !void {
     const method = req.head.method;
     switch (method) {
         .GET, .POST => {},
@@ -855,44 +894,45 @@ fn handleRevisions(state: *State, req: *Request, gpa: Allocator, parsed: ShareAp
     const lock = &state.comment_locks[comments.shardIndex(parsed.uuid, state.comment_locks.len)];
 
     if (method == .GET) {
-        try lock.lock(state.io);
-        defer lock.unlock(state.io);
+        const out = blk: {
+            try lock.lock(state.io);
+            defer lock.unlock(state.io);
 
-        const open = (try openLiveShare(state, req, id_path, parsed.name, false)) orelse return;
-        defer open.close(state.io);
-        const policy = edits.loadPolicy(gpa, state.io, open.id_dir) catch |err| return ioProblem(req, err);
-        const allowed = edits.canEdit(policy, tokens.edit_token, tokens.client_secret);
+            const open = (try openLiveShare(state, req, id_path, parsed.name, false)) orelse return;
+            defer open.close(state.io);
+            const policy = edits.loadPolicy(gpa, state.io, open.id_dir) catch |err| return ioProblem(req, err);
+            const allowed = edits.canEdit(policy, tokens.edit_token, tokens.client_secret);
 
-        if (parsed.tail.len == 0) {
-            const file_filter = parseQueryParam(gpa, query, "file") catch return problem(req, .bad_request, "invalid file filter");
-            var rev_buf: [16]u8 = undefined;
-            var cur_rev: ?[]const u8 = null;
-            if (file_filter) |rel| {
-                if (rel.len != 0) {
-                    if (edits.readTextFile(gpa, state.io, open.root, rel)) |bytes| {
-                        defer gpa.free(bytes);
-                        rev_buf = edits.computeRev(bytes);
-                        cur_rev = &rev_buf;
-                    } else |_| {}
+            if (parsed.tail.len == 0) {
+                const file_filter = parseQueryParam(gpa, query, "file") catch return problem(req, .bad_request, "invalid file filter");
+                var rev_buf: [16]u8 = undefined;
+                var cur_rev: ?[]const u8 = null;
+                if (file_filter) |rel| {
+                    if (rel.len != 0) {
+                        if (edits.readTextFile(gpa, state.io, open.root, rel)) |bytes| {
+                            defer gpa.free(bytes);
+                            rev_buf = edits.computeRev(bytes);
+                            cur_rev = &rev_buf;
+                        } else |_| {}
+                    }
                 }
+                break :blk edits.listRevisionsJson(gpa, state.io, open.id_dir, file_filter, cur_rev, policy.policy, allowed) catch |err|
+                    return editProblem(req, err);
             }
-            const out = edits.listRevisionsJson(gpa, state.io, open.id_dir, file_filter, cur_rev, policy.policy, allowed) catch |err|
-                return editProblem(req, err);
-            return req.respond(out, .{ .status = .ok, .keep_alive = false, .extra_headers = &json_headers });
-        }
 
-        if (std.mem.findScalar(u8, parsed.tail, '/') != null) return problem(req, .not_found, "not found");
-        const loaded = edits.loadRevisionContent(gpa, state.io, open.id_dir, parsed.tail) catch |err|
-            return editProblem(req, err);
-        const out = try std.json.Stringify.valueAlloc(gpa, .{
-            .id = loaded.entry.id,
-            .file = loaded.entry.file,
-            .rev = loaded.entry.rev,
-            .author = loaded.entry.author,
-            .summary = loaded.entry.summary,
-            .ts = loaded.entry.ts,
-            .content = loaded.content,
-        }, .{});
+            if (std.mem.findScalar(u8, parsed.tail, '/') != null) return problem(req, .not_found, "not found");
+            const loaded = edits.loadRevisionContent(gpa, state.io, open.id_dir, parsed.tail) catch |err|
+                return editProblem(req, err);
+            break :blk try std.json.Stringify.valueAlloc(gpa, .{
+                .id = loaded.entry.id,
+                .file = loaded.entry.file,
+                .rev = loaded.entry.rev,
+                .author = loaded.entry.author,
+                .summary = loaded.entry.summary,
+                .ts = loaded.entry.ts,
+                .content = loaded.content,
+            }, .{});
+        };
         return req.respond(out, .{ .status = .ok, .keep_alive = false, .extra_headers = &json_headers });
     }
 
@@ -900,36 +940,39 @@ fn handleRevisions(state: *State, req: *Request, gpa: Allocator, parsed: ShareAp
     const rev_id, const action = std.mem.cutScalar(u8, parsed.tail, '/') orelse return problem(req, .not_found, "not found");
     if (!eq(action, "restore")) return problem(req, .not_found, "not found");
     if (!try verifySameOriginWrite(state, req, true)) return;
-    const body = readLimitedBody(req, gpa, 8 * 1024) catch |err| return switch (err) {
+    const body = readLimitedBody(req, gpa, 8 * 1024, expect) catch |err| return switch (err) {
         error.PayloadTooLarge => problem(req, .payload_too_large, "payload too large"),
         error.UnsupportedMediaType => problem(req, .unsupported_media_type, "Content-Encoding not supported"),
+        error.ExpectationFailed => problem(req, .expectation_failed, "Expect header not supported"),
         else => problem(req, .bad_request, "invalid request body"),
     };
     const input = (try parseJsonPayload(RestoreInput, gpa, req, body)) orelse return;
 
-    try lock.lock(state.io);
-    defer lock.unlock(state.io);
+    const out = blk: {
+        try lock.lock(state.io);
+        defer lock.unlock(state.io);
 
-    const open = (try openLiveShare(state, req, id_path, parsed.name, false)) orelse return;
-    defer open.close(state.io);
-    const policy = edits.loadPolicy(gpa, state.io, open.id_dir) catch |err| return ioProblem(req, err);
-    if (!edits.canEdit(policy, tokens.edit_token, tokens.client_secret)) {
-        return problem(req, .forbidden, "this share is owner-only; unlock with the edit token to restore");
-    }
+        const open = (try openLiveShare(state, req, id_path, parsed.name, false)) orelse return;
+        defer open.close(state.io);
+        const policy = edits.loadPolicy(gpa, state.io, open.id_dir) catch |err| return ioProblem(req, err);
+        if (!edits.canEdit(policy, tokens.edit_token, tokens.client_secret)) {
+            return problem(req, .forbidden, "this share is owner-only; unlock with the edit token to restore");
+        }
 
-    const loaded = edits.loadRevisionContent(gpa, state.io, open.id_dir, rev_id) catch |err|
-        return editProblem(req, err);
-    const summary = try std.fmt.allocPrint(gpa, "Restored {s}", .{rev_id});
-    const author = edits.cleanAuthor(input.author);
-    const res = edits.replaceTextFile(gpa, state.io, open.id_dir, open.root, loaded.entry.file, loaded.content, input.base_rev, author, summary, open.now_ms) catch |err|
-        return editProblem(req, err);
+        const loaded = edits.loadRevisionContent(gpa, state.io, open.id_dir, rev_id) catch |err|
+            return editProblem(req, err);
+        const summary = try std.fmt.allocPrint(gpa, "Restored {s}", .{rev_id});
+        const author = edits.cleanAuthor(input.author);
+        const res = edits.replaceTextFile(gpa, state.io, open.id_dir, open.root, loaded.entry.file, loaded.content, input.base_rev, author, summary, open.now_ms) catch |err|
+            return editProblem(req, err);
 
-    const out = try std.json.Stringify.valueAlloc(gpa, .{
-        .rev = res.new_rev[0..],
-        .size = res.size,
-        .revision_id = res.revision_id,
-        .ts = res.ts,
-    }, .{ .emit_null_optional_fields = false });
+        break :blk try std.json.Stringify.valueAlloc(gpa, .{
+            .rev = res.new_rev[0..],
+            .size = res.size,
+            .revision_id = res.revision_id,
+            .ts = res.ts,
+        }, .{ .emit_null_optional_fields = false });
+    };
     return req.respond(out, .{ .status = .ok, .keep_alive = false, .extra_headers = &json_headers });
 }
 
@@ -940,7 +983,7 @@ const ApplyCommentInput = struct {
     resolve: bool = true,
 };
 
-fn handleComments(state: *State, req: *Request, gpa: Allocator, parsed: ShareApiRoute, query: []const u8) !void {
+fn handleComments(state: *State, req: *Request, gpa: Allocator, parsed: ShareApiRoute, query: []const u8, expect: ?[]const u8) !void {
     const method = req.head.method;
     switch (method) {
         .GET, .POST, .PATCH, .DELETE => {},
@@ -962,14 +1005,16 @@ fn handleComments(state: *State, req: *Request, gpa: Allocator, parsed: ShareApi
         else
             std.fmt.parseInt(u64, s, 10) catch return problem(req, .bad_request, "invalid since parameter")) else null;
 
-        try lock.lock(state.io);
-        defer lock.unlock(state.io);
+        const payload = blk: {
+            try lock.lock(state.io);
+            defer lock.unlock(state.io);
 
-        const open = (try openLiveShare(state, req, id_path, parsed.name, false)) orelse return;
-        defer open.close(state.io);
+            const open = (try openLiveShare(state, req, id_path, parsed.name, false)) orelse return;
+            defer open.close(state.io);
 
-        const payload = comments.listJson(gpa, state.io, open.id_dir, file_filter, since_seq, secret_copy) catch |err|
-            return commentProblem(req, err);
+            break :blk comments.listJson(gpa, state.io, open.id_dir, file_filter, since_seq, secret_copy) catch |err|
+                return commentProblem(req, err);
+        };
         if (payload == null) {
             return req.respond("", .{ .status = .no_content, .keep_alive = false, .extra_headers = &no_content_headers });
         }
@@ -978,81 +1023,97 @@ fn handleComments(state: *State, req: *Request, gpa: Allocator, parsed: ShareApi
 
     // Mutating operations: POST, PATCH, DELETE.
     if (!try verifySameOriginWrite(state, req, method != .DELETE)) return;
-    const body = if (method == .DELETE) "" else readLimitedBody(req, gpa, comments.max_body_wire) catch |err| return switch (err) {
+    const body = if (method == .DELETE) "" else readLimitedBody(req, gpa, comments.max_body_wire, expect) catch |err| return switch (err) {
         error.PayloadTooLarge => problem(req, .payload_too_large, "comment payload exceeds 16 KiB"),
         error.UnsupportedMediaType => problem(req, .unsupported_media_type, "Content-Encoding not supported"),
+        error.ExpectationFailed => problem(req, .expectation_failed, "Expect header not supported"),
         else => problem(req, .bad_request, "invalid request body"),
     };
 
-    try lock.lock(state.io);
-    defer lock.unlock(state.io);
+    const Resp = struct { status: std.http.Status, body: []const u8 };
+    const resp: Resp = blk: {
+        try lock.lock(state.io);
+        defer lock.unlock(state.io);
 
-    // Re-check expiration & public existence under the shard lock (closes TOCTOU with retention.sweep).
-    const open = (try openLiveShare(state, req, id_path, parsed.name, false)) orelse return;
-    defer open.close(state.io);
+        // Re-check expiration & public existence under the shard lock (coordinated with retention.sweep).
+        const open = (try openLiveShare(state, req, id_path, parsed.name, false)) orelse return;
+        defer open.close(state.io);
 
-    switch (method) {
-        .POST => if (parsed.tail.len == 0) {
-            const input = (try parseJsonPayload(comments.CreateThreadInput, gpa, req, body)) orelse return;
-            const out = comments.createThreadJson(gpa, state.io, open.id_dir, open.root, secret_copy, open.now_ms, input) catch |err|
-                return commentProblem(req, err);
-            return req.respond(out, .{ .status = .created, .keep_alive = false, .extra_headers = &json_headers });
-        } else {
-            const tid, const action = std.mem.cutScalar(u8, parsed.tail, '/') orelse return problem(req, .not_found, "not found");
-            if (eq(action, "replies")) {
-                const input = (try parseJsonPayload(comments.CreateReplyInput, gpa, req, body)) orelse return;
-                const out = comments.addReplyJson(gpa, state.io, open.id_dir, secret_copy, open.now_ms, tid, input) catch |err|
+        switch (method) {
+            .POST => if (parsed.tail.len == 0) {
+                const input = (try parseJsonPayload(comments.CreateThreadInput, gpa, req, body)) orelse return;
+                const out = comments.createThreadJson(gpa, state.io, open.id_dir, open.root, secret_copy, open.now_ms, input) catch |err|
                     return commentProblem(req, err);
-                return req.respond(out, .{ .status = .created, .keep_alive = false, .extra_headers = &json_headers });
-            }
-            if (eq(action, "apply")) {
-                const policy = edits.loadPolicy(gpa, state.io, open.id_dir) catch |err| return ioProblem(req, err);
-                if (!edits.canEdit(policy, tokens.edit_token, tokens.client_secret)) {
-                    return problem(req, .forbidden, "this share is owner-only; unlock with the edit token to apply changes");
+                break :blk .{ .status = .created, .body = out };
+            } else {
+                const tid, const action = std.mem.cutScalar(u8, parsed.tail, '/') orelse return problem(req, .not_found, "not found");
+                if (eq(action, "replies")) {
+                    const input = (try parseJsonPayload(comments.CreateReplyInput, gpa, req, body)) orelse return;
+                    const out = comments.addReplyJson(gpa, state.io, open.id_dir, secret_copy, open.now_ms, tid, input) catch |err|
+                        return commentProblem(req, err);
+                    break :blk .{ .status = .created, .body = out };
                 }
-                const input = (try parseJsonPayload(ApplyCommentInput, gpa, req, body)) orelse return;
-                const thread = comments.getThread(gpa, state.io, open.id_dir, tid) catch |err|
-                    return commentProblem(req, err);
-                if (thread.file.len == 0) return problem(req, .bad_request, "cannot apply replacement on directory-level comment");
+                if (eq(action, "apply")) {
+                    const policy = edits.loadPolicy(gpa, state.io, open.id_dir) catch |err| return ioProblem(req, err);
+                    if (!edits.canEdit(policy, tokens.edit_token, tokens.client_secret)) {
+                        return problem(req, .forbidden, "this share is owner-only; unlock with the edit token to apply changes");
+                    }
+                    const input = (try parseJsonPayload(ApplyCommentInput, gpa, req, body)) orelse return;
+                    const thread = comments.getThread(gpa, state.io, open.id_dir, tid) catch |err|
+                        return commentProblem(req, err);
+                    if (thread.file.len == 0) return problem(req, .bad_request, "cannot apply replacement on directory-level comment");
 
-                const original = edits.readTextFile(gpa, state.io, open.root, thread.file) catch |err|
-                    return editProblem(req, err);
-                const replaced = edits.applyAnchorReplacement(gpa, original, thread.anchor, input.replacement) catch |err|
-                    return editProblem(req, err);
-                const author = edits.cleanAuthor(input.author);
-                const summary = try std.fmt.allocPrint(gpa, "Applied comment {s}", .{tid});
-                const res = edits.replaceTextFile(gpa, state.io, open.id_dir, open.root, thread.file, replaced.new_content, input.base_rev, author, summary, open.now_ms) catch |err|
-                    return editProblem(req, err);
-                const next_seq = comments.recordApplied(gpa, state.io, open.id_dir, tid, thread.file, replaced.after_line, replaced.line_delta, author, input.resolve, open.now_ms) catch |err|
-                    return commentProblem(req, err);
+                    const original = edits.readTextFile(gpa, state.io, open.root, thread.file) catch |err|
+                        return editProblem(req, err);
+                    const replaced = edits.applyAnchorReplacement(gpa, original, thread.anchor, input.replacement) catch |err|
+                        return editProblem(req, err);
+                    const author = edits.cleanAuthor(input.author);
+                    const summary = try std.fmt.allocPrint(gpa, "Applied comment {s}", .{tid});
+                    const res = edits.replaceTextFile(gpa, state.io, open.id_dir, open.root, thread.file, replaced.new_content, input.base_rev, author, summary, open.now_ms) catch |err|
+                        return editProblem(req, err);
+                    const next_seq = comments.recordApplied(gpa, state.io, open.id_dir, tid, thread.file, replaced.after_line, replaced.line_delta, author, input.resolve, open.now_ms) catch |err|
+                        return commentProblem(req, err);
 
-                const out = try std.json.Stringify.valueAlloc(gpa, .{
-                    .rev = res.new_rev[0..],
-                    .size = res.size,
-                    .revision_id = res.revision_id,
-                    .seq = next_seq,
-                    .line_delta = replaced.line_delta,
-                }, .{ .emit_null_optional_fields = false });
-                return req.respond(out, .{ .status = .ok, .keep_alive = false, .extra_headers = &json_headers });
-            }
-            return problem(req, .not_found, "not found");
-        },
-        .PATCH => {
-            if (parsed.tail.len == 0 or std.mem.findScalar(u8, parsed.tail, '/') != null) {
+                    const out = try std.json.Stringify.valueAlloc(gpa, .{
+                        .rev = res.new_rev[0..],
+                        .size = res.size,
+                        .revision_id = res.revision_id,
+                        .seq = next_seq,
+                        .line_delta = replaced.line_delta,
+                    }, .{ .emit_null_optional_fields = false });
+                    break :blk .{ .status = .ok, .body = out };
+                }
                 return problem(req, .not_found, "not found");
-            }
-            const input = (try parseJsonPayload(comments.ResolveInput, gpa, req, body)) orelse return;
-            const out = comments.setResolvedJson(gpa, state.io, open.id_dir, open.now_ms, parsed.tail, input) catch |err|
-                return commentProblem(req, err);
-            return req.respond(out, .{ .status = .ok, .keep_alive = false, .extra_headers = &json_headers });
-        },
-        .DELETE => {
-            const tid, const cid = std.mem.cutScalar(u8, parsed.tail, '/') orelse return problem(req, .not_found, "not found");
-            if (std.mem.findScalar(u8, cid, '/') != null) return problem(req, .not_found, "not found");
-            const out = comments.deleteCommentJson(gpa, state.io, open.id_dir, secret_copy, open.now_ms, tid, cid) catch |err|
-                return commentProblem(req, err);
-            return req.respond(out, .{ .status = .ok, .keep_alive = false, .extra_headers = &json_headers });
-        },
-        else => unreachable,
-    }
+            },
+            .PATCH => {
+                if (parsed.tail.len == 0 or std.mem.findScalar(u8, parsed.tail, '/') != null) {
+                    return problem(req, .not_found, "not found");
+                }
+                const input = (try parseJsonPayload(comments.ResolveInput, gpa, req, body)) orelse return;
+                const out = comments.setResolvedJson(gpa, state.io, open.id_dir, open.now_ms, parsed.tail, input) catch |err|
+                    return commentProblem(req, err);
+                break :blk .{ .status = .ok, .body = out };
+            },
+            .DELETE => {
+                const tid, const cid = std.mem.cutScalar(u8, parsed.tail, '/') orelse return problem(req, .not_found, "not found");
+                if (std.mem.findScalar(u8, cid, '/') != null) return problem(req, .not_found, "not found");
+                const out = comments.deleteCommentJson(gpa, state.io, open.id_dir, secret_copy, open.now_ms, tid, cid) catch |err|
+                    return commentProblem(req, err);
+                break :blk .{ .status = .ok, .body = out };
+            },
+            else => unreachable,
+        }
+    };
+    return req.respond(resp.body, .{ .status = resp.status, .keep_alive = false, .extra_headers = &json_headers });
+}
+
+test "sweepStaging removes leftover crash directories" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "leftover-1/files");
+    try tmp.dir.writeFile(io, .{ .sub_path = "leftover-1/files/a.txt", .data = "stale" });
+    sweepStaging(io, tmp.dir);
+    var it = tmp.dir.iterate();
+    try std.testing.expect((try it.next(io)) == null);
 }

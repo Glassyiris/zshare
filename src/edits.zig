@@ -108,7 +108,7 @@ pub fn loadPolicy(gpa: Allocator, io: Io, id_dir: Dir) !PolicyRecord {
     var reader = file.reader(io, &.{});
     const bytes = try reader.interface.allocRemaining(gpa, .limited(4096));
     defer gpa.free(bytes);
-    const parsed = std.json.parseFromSliceLeaky(PolicyRecord, gpa, bytes, .{ .ignore_unknown_fields = true }) catch return .{};
+    const parsed = try std.json.parseFromSliceLeaky(PolicyRecord, gpa, bytes, .{ .ignore_unknown_fields = true });
     return .{
         .policy = parsed.policy,
         .owner_hash = if (parsed.owner_hash) |h| try gpa.dupe(u8, h) else null,
@@ -209,17 +209,21 @@ pub fn replaceTextFile(
 
 pub fn readTextFile(gpa: Allocator, io: Io, root: Dir, relative: []const u8) ![]u8 {
     if (relative.len == 0 or !paths.relativeValid(relative)) return error.InvalidFile;
-    const stat = root.statFile(io, relative, .{ .follow_symlinks = false }) catch |err| switch (err) {
+    const file = root.openFile(io, relative, .{ .follow_symlinks = false, .allow_directory = false }) catch |err| switch (err) {
         error.FileNotFound, error.NotDir => return error.FileNotFound,
+        error.IsDir => return error.InvalidFile,
         else => return err,
     };
+    defer file.close(io);
+    const stat = try file.stat(io);
     if (stat.kind != .file) return error.InvalidFile;
     if (stat.size > max_text_bytes) return error.LimitExceeded;
 
-    const file = try root.openFile(io, relative, .{ .follow_symlinks = false, .allow_directory = false });
-    defer file.close(io);
     var reader = file.reader(io, &.{});
-    const bytes = try reader.interface.readAlloc(gpa, @intCast(stat.size));
+    const bytes = reader.interface.allocRemaining(gpa, .limited(max_text_bytes)) catch |err| switch (err) {
+        error.StreamTooLong => return error.LimitExceeded,
+        else => return err,
+    };
     errdefer gpa.free(bytes);
     if (!std.unicode.utf8ValidateSlice(bytes)) return error.InvalidUtf8;
     return bytes;
@@ -306,6 +310,7 @@ fn writeRevisionsIndex(gpa: Allocator, io: Io, rev_dir: Dir, entries: []const Re
         defer f.close(io);
         try f.writeStreamingAll(io, out.written());
     }
+    errdefer rev_dir.deleteFile(io, tmp_name) catch {};
     try rev_dir.rename(tmp_name, rev_dir, revisions_index_name, io);
 }
 
@@ -464,6 +469,20 @@ pub fn applyAnchorReplacement(
     };
 }
 
+fn isLineRangeLabel(s: []const u8) bool {
+    if (s.len < 2 or s[0] != 'L') return false;
+    var i: usize = 1;
+    const start_digits = i;
+    while (i < s.len and std.ascii.isDigit(s[i])) : (i += 1) {}
+    if (i == start_digits) return false;
+    if (i == s.len) return true;
+    if (i + 2 >= s.len or s[i] != '-' or s[i + 1] != 'L') return false;
+    i += 2;
+    const end_digits = i;
+    while (i < s.len and std.ascii.isDigit(s[i])) : (i += 1) {}
+    return i > end_digits and i == s.len;
+}
+
 fn applyLinesReplacement(
     gpa: Allocator,
     original: []const u8,
@@ -498,7 +517,7 @@ fn applyLinesReplacement(
     // Guard against silent wrong-line edits if line_start no longer matches the recorded snippet.
     if (anchor.exact) |expected| {
         const trimmed_expected = std.mem.trim(u8, expected, " \t\r\n");
-        if (trimmed_expected.len > 0 and !std.mem.startsWith(u8, trimmed_expected, "L")) {
+        if (trimmed_expected.len > 0 and !isLineRangeLabel(trimmed_expected)) {
             const actual_first = std.mem.trim(u8, lines.items[start_1 - 1], " \t\r\n");
             if (!std.mem.startsWith(u8, actual_first, trimmed_expected) and
                 !std.mem.eql(u8, actual_first, trimmed_expected))
@@ -508,23 +527,21 @@ fn applyLinesReplacement(
         }
     }
 
-    // Split replacement into normalized lines (strip single trailing newline if present).
-    var rep_slice = replacement;
-    if (std.mem.endsWith(u8, rep_slice, "\r\n")) {
-        rep_slice = rep_slice[0 .. rep_slice.len - 2];
-    } else if (std.mem.endsWith(u8, rep_slice, "\n")) {
-        rep_slice = rep_slice[0 .. rep_slice.len - 1];
-    }
-
+    // Split replacement into normalized lines: empty string deletes lines,
+    // while a single newline ("\n" or "\r\n") replaces with one blank line.
     var rep_lines: std.ArrayList([]const u8) = .empty;
     defer rep_lines.deinit(gpa);
-    if (rep_slice.len > 0 or replacement.len == 0) {
-        if (replacement.len > 0) {
-            var r_it = std.mem.splitScalar(u8, rep_slice, '\n');
-            while (r_it.next()) |rl| {
-                const clean = if (rl.len > 0 and rl[rl.len - 1] == '\r') rl[0 .. rl.len - 1] else rl;
-                try rep_lines.append(gpa, clean);
-            }
+    if (replacement.len > 0) {
+        var rep_slice = replacement;
+        if (std.mem.endsWith(u8, rep_slice, "\r\n")) {
+            rep_slice = rep_slice[0 .. rep_slice.len - 2];
+        } else if (std.mem.endsWith(u8, rep_slice, "\n")) {
+            rep_slice = rep_slice[0 .. rep_slice.len - 1];
+        }
+        var r_it = std.mem.splitScalar(u8, rep_slice, '\n');
+        while (r_it.next()) |rl| {
+            const clean = if (rl.len > 0 and rl[rl.len - 1] == '\r') rl[0 .. rl.len - 1] else rl;
+            try rep_lines.append(gpa, clean);
         }
     }
 
@@ -708,4 +725,53 @@ test "policy enforcement and revision history round-trip" {
 
     const disk = try readTextFile(gpa, io, files_dir, "doc.md");
     try std.testing.expectEqualStrings("hello v2\n", disk);
+}
+
+test "corrupt policy fails closed, L-prefixed lines still drift-check, blank-line replacement, and revision pruning" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    const io = std.testing.io;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "files", .fromMode(0o700));
+    var files_dir = try tmp.dir.openDir(io, "files", .{ .follow_symlinks = false });
+    defer files_dir.close(io);
+
+    // Corrupt .policy:v1.json MUST fail closed, never downgrade to .open.
+    try tmp.dir.writeFile(io, .{ .sub_path = policy_filename, .data = "{corrupt" });
+    try std.testing.expectError(error.SyntaxError, loadPolicy(gpa, io, tmp.dir));
+    try tmp.dir.deleteFile(io, policy_filename);
+
+    // Real lines starting with 'L' MUST enforce drift detection; placeholder "L2" / "L2-L3" skips.
+    const doc = "alpha\nLet old = 1;\nomega\n";
+    try std.testing.expectError(error.AnchorDrift, applyAnchorReplacement(gpa, doc, .{
+        .kind = .lines,
+        .line_start = 2,
+        .line_end = 2,
+        .exact = "Let different = 9;",
+    }, "Let new = 2;"));
+
+    const label_ok = try applyAnchorReplacement(gpa, doc, .{
+        .kind = .lines,
+        .line_start = 2,
+        .line_end = 2,
+        .exact = "L2",
+    }, "\n");
+    try std.testing.expectEqualStrings("alpha\n\nomega\n", label_ok.new_content);
+    try std.testing.expectEqual(@as(i32, 0), label_ok.line_delta);
+
+    // Revision pruning enforces max_revisions = 10.
+    try files_dir.writeFile(io, .{ .sub_path = "doc.md", .data = "v0\n" });
+    var cur_rev = computeRev("v0\n");
+    for (1..13) |i| {
+        const next_body = try std.fmt.allocPrint(gpa, "v{d}\n", .{i});
+        const r = try replaceTextFile(gpa, io, tmp.dir, files_dir, "doc.md", next_body, &cur_rev, "alice", "iter", @intCast(i * 1000));
+        cur_rev = r.new_rev;
+    }
+    var rev_dir = (try openRevisionsDir(io, tmp.dir, false)).?;
+    defer rev_dir.close(io);
+    const idx = try loadRevisionsIndex(gpa, io, rev_dir);
+    try std.testing.expectEqual(max_revisions, idx.items.len);
 }

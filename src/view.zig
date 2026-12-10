@@ -77,21 +77,38 @@ const assets = .{
     .{ "icon.svg", "image/svg+xml", @embedFile("icon_svg") },
 };
 
-const preview_frame_csp: Header = .{
-    .name = "content-security-policy",
-    .value = "sandbox allow-scripts; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; script-src 'sha256-tnlffmiynBy1r83CB12tZbOuy+jZ1O1WQi114WJmFfU='; style-src 'unsafe-inline'; img-src data:; font-src data:",
-};
+fn inlineScriptSha256(comptime doc: []const u8) [44]u8 {
+    @setEvalBranchQuota(200_000);
+    const open_tag = "<script>";
+    const close_tag = "</script>";
+    const start = (std.mem.indexOf(u8, doc, open_tag) orelse @compileError("missing inline <script>")) + open_tag.len;
+    const end = std.mem.indexOfPos(u8, doc, start, close_tag) orelse @compileError("missing closing </script>");
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(doc[start..end], &digest, .{});
+    var encoded: [44]u8 = undefined;
+    _ = std.base64.standard.Encoder.encode(&encoded, &digest);
+    return encoded;
+}
+
+const preview_frame_hash = inlineScriptSha256(@embedFile("preview_frame_html"));
+const mermaid_frame_hash = inlineScriptSha256(@embedFile("mermaid_frame_html"));
 
 pub fn asset(req: *Request, gpa: Allocator, target: []const u8, main_origin: []const u8) !bool {
     const path = std.mem.sliceTo(target, '?');
     if (std.mem.eql(u8, path, types.asset_prefix ++ "preview-frame.html")) {
         if (try reading(req)) {
+            const csp = try std.fmt.allocPrint(
+                gpa,
+                "sandbox allow-scripts; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors {s}; script-src 'sha256-{s}'; style-src 'unsafe-inline'; img-src data:; font-src data:",
+                .{ main_origin, &preview_frame_hash },
+            );
+            defer gpa.free(csp);
             try req.respond(@embedFile("preview_frame_html"), .{
                 .keep_alive = false,
                 .extra_headers = &.{
                     html_mime,
                     .{ .name = "x-content-type-options", .value = "nosniff" },
-                    preview_frame_csp,
+                    .{ .name = "content-security-policy", .value = csp },
                 },
             });
         }
@@ -101,8 +118,8 @@ pub fn asset(req: *Request, gpa: Allocator, target: []const u8, main_origin: []c
         if (try reading(req)) {
             const csp = try std.fmt.allocPrint(
                 gpa,
-                "sandbox allow-scripts; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors {s}; script-src {s}{s}mermaid.js 'sha256-Gzl6hl97Sb4tRIYpIezt7MJGCPrYSfxGHX/KO0bRuNQ='; style-src 'unsafe-inline'; img-src data:; font-src data:",
-                .{ main_origin, main_origin, types.asset_prefix },
+                "sandbox allow-scripts; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors {s}; script-src {s}{s}mermaid.js 'sha256-{s}'; style-src 'unsafe-inline'; img-src data:; font-src data:",
+                .{ main_origin, main_origin, types.asset_prefix, &mermaid_frame_hash },
             );
             defer gpa.free(csp);
             try req.respond(@embedFile("mermaid_frame_html"), .{
@@ -134,15 +151,18 @@ pub fn asset(req: *Request, gpa: Allocator, target: []const u8, main_origin: []c
     return false;
 }
 
-pub fn home(req: *Request) !void {
+pub fn home(req: *Request, gpa: Allocator, main_origin: []const u8) !void {
+    const csp = try std.fmt.allocPrint(
+        gpa,
+        "default-src 'none'; script-src {s}{s}; style-src {s}{s}; img-src {s}{s}; connect-src {s}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        .{ main_origin, types.asset_prefix, main_origin, types.asset_prefix, main_origin, types.asset_prefix, main_origin },
+    );
+    defer gpa.free(csp);
     return req.respond(@embedFile("paste_html"), .{
         .keep_alive = false,
         .extra_headers = &private(2, .{
             html_mime,
-            .{
-                .name = "content-security-policy",
-                .value = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-            },
+            .{ .name = "content-security-policy", .value = csp },
         }),
     });
 }
@@ -160,10 +180,19 @@ pub fn show(
     meta: ShareMeta,
 ) !void {
     if (!try reading(req)) return;
-    const stat = if (relative.len == 0)
+    var opened_file: ?Io.File = null;
+    defer if (opened_file) |f| f.close(io);
+
+    const stat: Io.File.Stat = if (relative.len == 0)
         try root.stat(io)
-    else
-        try root.statFile(io, relative, .{ .follow_symlinks = false });
+    else blk: {
+        const f = root.openFile(io, relative, .{ .follow_symlinks = false }) catch |err| switch (err) {
+            error.IsDir => break :blk try root.statFile(io, relative, .{ .follow_symlinks = false }),
+            else => return err,
+        };
+        opened_file = f;
+        break :blk try f.stat(io);
+    };
     const is_dir = stat.kind == .directory;
     if (!is_dir and stat.kind != .file) return error.FileNotFound;
     if (is_dir and mode != .preview) {
@@ -180,7 +209,7 @@ pub fn show(
         defer disposition.deinit();
         try disposition.writer.writeAll("attachment; filename*=UTF-8''");
         try std.Uri.Component.percentEncode(&disposition.writer, filename, html.attrChar);
-        return sendFile(req, io, root, relative, stat.size, &private(3, .{
+        return sendOpenedFile(req, io, opened_file.?, stat.size, &private(3, .{
             .{ .name = "content-type", .value = "application/octet-stream" },
             .{ .name = "content-disposition", .value = disposition.written() },
             no_execution,
@@ -209,11 +238,18 @@ pub fn show(
     const renders_csv = !is_dir and mode == .preview and info.preview == .csv and stat.size <= types.text_limit;
     const renders_diff = !is_dir and mode == .diff and info.text() and stat.size <= types.text_limit;
     const renders_source = !is_dir and info.text() and !renders_markdown and !renders_csv and !renders_diff and (mode == .source or info.preview == .code) and stat.size <= types.text_limit;
+    var actual_size = stat.size;
+    var text_too_large = stat.size > types.text_limit;
     const text_bytes: ?[]u8 = if (!is_dir and (renders_markdown or renders_csv or renders_source or renders_diff)) blk: {
-        const file = try root.openFile(io, relative, .{ .follow_symlinks = false });
-        defer file.close(io);
-        var reader = file.reader(io, &.{});
-        const bytes = try reader.interface.readAlloc(gpa, @intCast(stat.size));
+        var reader = opened_file.?.reader(io, &.{});
+        const bytes = reader.interface.allocRemaining(gpa, .limited(types.text_limit)) catch |err| switch (err) {
+            error.StreamTooLong => {
+                text_too_large = true;
+                break :blk null;
+            },
+            else => return err,
+        };
+        actual_size = bytes.len;
         if (!std.unicode.utf8ValidateSlice(bytes)) {
             gpa.free(bytes);
             break :blk null;
@@ -293,17 +329,17 @@ pub fn show(
         try page.writeImageBody(out, site, url_prefix, encoded, filename, stat.size);
     } else if (!info.text()) {
         try out.writeAll("<section class=\"paper-card notice-card\"><p>This file has no text source. Use Preview or Download.</p></section>");
-    } else if (stat.size > types.text_limit) {
-        try page.writeNoticeCard(out, url_prefix, encoded, "File too large for inline preview", stat.size, "Exceeds the 2 MiB inline preview limit.", "Download full file");
+    } else if (text_too_large) {
+        try page.writeNoticeCard(out, url_prefix, encoded, "File too large for inline preview", actual_size, "Exceeds the 2 MiB inline preview limit.", "Download full file");
     } else if (text_bytes) |bytes| {
         if (flags.renders_diff) {
-            try page.writeDiffBody(out, filename, info.language, stat.size, meta, bytes);
+            try page.writeDiffBody(out, filename, info.language, actual_size, meta, bytes);
         } else if (flags.renders_markdown) {
-            try page.writeMarkdownBody(out, site, url_prefix, name, encoded, stat.size, meta, bytes);
+            try page.writeMarkdownBody(out, site, url_prefix, name, encoded, actual_size, meta, bytes);
         } else if (flags.renders_csv) {
-            try page.writeCsvBody(out, filename, info.mime, stat.size, meta, bytes);
+            try page.writeCsvBody(out, filename, info.mime, actual_size, meta, bytes);
         } else {
-            try page.writeCodeBody(out, filename, info.language, stat.size, meta, bytes);
+            try page.writeCodeBody(out, filename, info.language, actual_size, meta, bytes);
         }
     } else {
         try out.writeAll("<section class=\"paper-card notice-card\"><p>This file is not valid UTF-8. Download it to view the original bytes.</p></section>");
@@ -317,7 +353,9 @@ pub fn show(
 pub fn content(req: *Request, gpa: Allocator, io: Io, root: Io.Dir, site: Site, url_prefix: []const u8, relative: []const u8) !void {
     if (!try reading(req)) return;
     if (relative.len == 0) return error.FileNotFound;
-    const stat = try root.statFile(io, relative, .{ .follow_symlinks = false });
+    const file = try root.openFile(io, relative, .{ .follow_symlinks = false, .allow_directory = false });
+    defer file.close(io);
+    const stat = try file.stat(io);
     if (stat.kind != .file) return error.FileNotFound;
 
     const csp = try std.fmt.allocPrint(
@@ -326,8 +364,9 @@ pub fn content(req: *Request, gpa: Allocator, io: Io, root: Io.Dir, site: Site, 
         .{ .main = site.main_origin, .raw = site.content_base, .prefix = url_prefix },
     );
     defer gpa.free(csp);
-    return sendFile(req, io, root, relative, stat.size, &private(3, .{
-        .{ .name = "content-type", .value = types.typeFor(relative).mime },
+    const filename = std.fs.path.basenamePosix(relative);
+    return sendOpenedFile(req, io, file, stat.size, &private(3, .{
+        .{ .name = "content-type", .value = types.typeFor(filename).mime },
         .{ .name = "content-security-policy", .value = csp },
         .{ .name = "access-control-allow-origin", .value = "*" },
     }));
@@ -347,9 +386,7 @@ fn reading(req: *Request) !bool {
     };
 }
 
-fn sendFile(req: *Request, io: Io, root: Io.Dir, relative: []const u8, size: u64, headers: []const Header) !void {
-    const file = try root.openFile(io, relative, .{ .follow_symlinks = false });
-    defer file.close(io);
+fn sendOpenedFile(req: *Request, io: Io, file: Io.File, size: u64, headers: []const Header) !void {
     var buffer: [32 * 1024]u8 = undefined;
     var response = try req.respondStreaming(&buffer, .{
         .content_length = size,
@@ -372,4 +409,10 @@ test {
     _ = html;
     _ = directory;
     _ = page;
+}
+
+test "comptime sandbox inline script SHA-256 hashes are valid base64" {
+    try std.testing.expectEqual(@as(usize, 44), preview_frame_hash.len);
+    try std.testing.expectEqual(@as(usize, 44), mermaid_frame_hash.len);
+    try std.testing.expect(!std.mem.eql(u8, &preview_frame_hash, &mermaid_frame_hash));
 }

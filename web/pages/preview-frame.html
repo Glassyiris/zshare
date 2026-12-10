@@ -8,6 +8,7 @@
 <body>
 <script>
 window.addEventListener('message', function (ev) {
+  if (window.parent === window || ev.source !== window.parent) return;
   if (!ev.data || ev.data.type !== 'zshare-html-preview' || typeof ev.data.html !== 'string') return;
   var doc = new DOMParser().parseFromString(ev.data.html, 'text/html');
   var scripts = doc.querySelectorAll('script, noscript, iframe, object, embed, meta[http-equiv]');

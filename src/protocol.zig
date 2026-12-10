@@ -81,3 +81,17 @@ pub const Origin = struct {
         };
     }
 };
+
+test "Origin.parse enforces HTTPS for non-loopback hosts" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+
+    const local = try Origin.parse(gpa, "http://localhost:8080/");
+    try std.testing.expectEqualStrings("http://localhost:8080", local.url);
+
+    const https = try Origin.parse(gpa, "https://share.example.com:443");
+    try std.testing.expectEqualStrings("https://share.example.com", https.url);
+
+    try std.testing.expectError(error.HttpsRequired, Origin.parse(gpa, "http://share.example.com"));
+}

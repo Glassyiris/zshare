@@ -113,7 +113,7 @@ fn importZip(gpa: Allocator, io: Io, staging: Dir, tree: *Tree, wire: *Wire) !vo
         const record_len = @as(u64, @sizeOf(std.zip.CentralDirectoryFileHeader)) + filename_len + extra_len + comment_len;
         if (record_len > cd_end - header_offset or record_len > std.math.maxInt(u16)) return error.InvalidArchive;
         const external = std.mem.readInt(u32, header[38..42], .little);
-        const file_type = if (header[5] == 3) (external >> 16) & posix_ifmt else 0;
+        const file_type = if (header[5] == 3 or header[5] == 19) (external >> 16) & posix_ifmt else 0;
 
         const entry = (entries.next() catch |err| return switch (err) {
             error.ZipEncryptionUnsupported => error.UnsupportedEntry,
@@ -682,4 +682,112 @@ test "pure-Zig tar import rejects symlinks and path traversal" {
 
     var r = Reader.fixed(bad_tar.written());
     try std.testing.expectError(error.UnsupportedEntry, importBody(gpa, io, stage.dir, dst.dir, .tar, null, &r, bad_tar.written().len));
+
+    // Also verify real path traversal ("../escape") is rejected.
+    var trav_tar: Writer.Allocating = .init(gpa);
+    defer trav_tar.deinit();
+    var tw2: std.tar.Writer = .{ .underlying_writer = &trav_tar.writer };
+    try tw2.writeFileBytes("../escape.txt", "pwned", .{});
+    try tw2.finishPedantically();
+
+    var r2 = Reader.fixed(trav_tar.written());
+    try std.testing.expectError(error.InvalidPath, importBody(gpa, io, stage.dir, dst.dir, .tar, null, &r2, trav_tar.written().len));
+}
+
+fn makeStoreZip(gpa: Allocator, name: []const u8, payload: []const u8, host_os: u8, external_attr: u32) ![]u8 {
+    var out: Writer.Allocating = .init(gpa);
+    errdefer out.deinit();
+    const w = &out.writer;
+    const crc = std.hash.Crc32.hash(payload);
+
+    // Local file header
+    try w.writeAll("PK\x03\x04");
+    try w.writeInt(u16, 20, .little);
+    try w.writeInt(u16, 0, .little);
+    try w.writeInt(u16, 0, .little); // Store
+    try w.writeInt(u16, 0, .little);
+    try w.writeInt(u16, 0, .little);
+    try w.writeInt(u32, crc, .little);
+    try w.writeInt(u32, @intCast(payload.len), .little);
+    try w.writeInt(u32, @intCast(payload.len), .little);
+    try w.writeInt(u16, @intCast(name.len), .little);
+    try w.writeInt(u16, 0, .little);
+    try w.writeAll(name);
+    try w.writeAll(payload);
+
+    const cd_offset: u32 = @intCast(out.written().len);
+    // Central directory header
+    try w.writeAll("PK\x01\x02");
+    try w.writeByte(20);
+    try w.writeByte(host_os);
+    try w.writeInt(u16, 20, .little);
+    try w.writeInt(u16, 0, .little);
+    try w.writeInt(u16, 0, .little);
+    try w.writeInt(u16, 0, .little);
+    try w.writeInt(u16, 0, .little);
+    try w.writeInt(u32, crc, .little);
+    try w.writeInt(u32, @intCast(payload.len), .little);
+    try w.writeInt(u32, @intCast(payload.len), .little);
+    try w.writeInt(u16, @intCast(name.len), .little);
+    try w.writeInt(u16, 0, .little);
+    try w.writeInt(u16, 0, .little);
+    try w.writeInt(u16, 0, .little);
+    try w.writeInt(u16, 0, .little);
+    try w.writeInt(u32, external_attr, .little);
+    try w.writeInt(u32, 0, .little);
+    try w.writeAll(name);
+
+    const cd_size: u32 = @intCast(out.written().len - cd_offset);
+    // EOCD
+    try w.writeAll("PK\x05\x06");
+    try w.writeInt(u16, 0, .little);
+    try w.writeInt(u16, 0, .little);
+    try w.writeInt(u16, 1, .little);
+    try w.writeInt(u16, 1, .little);
+    try w.writeInt(u32, cd_size, .little);
+    try w.writeInt(u32, cd_offset, .little);
+    try w.writeInt(u16, 0, .little);
+    return out.toOwnedSlice();
+}
+
+test "pure-Zig zip import extracts valid entries and rejects zip-slip and Darwin symlinks" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+
+    var stage = std.testing.tmpDir(.{ .iterate = true });
+    defer stage.cleanup();
+
+    // Valid Store ZIP
+    {
+        var dst = std.testing.tmpDir(.{ .iterate = true });
+        defer dst.cleanup();
+        const good = try makeStoreZip(gpa, "dir/hello.txt", "hello zip!", 3, 0o100644 << 16);
+        defer gpa.free(good);
+        var r = Reader.fixed(good);
+        const stats = try importBody(gpa, io, stage.dir, dst.dir, .zip, null, &r, good.len);
+        defer if (stats.only_path) |p| gpa.free(p);
+        try std.testing.expectEqual(@as(usize, 1), stats.files);
+        var buf: [32]u8 = undefined;
+        try std.testing.expectEqualStrings("hello zip!", try dst.dir.readFile(io, "dir/hello.txt", &buf));
+    }
+
+    // Zip-slip traversal
+    {
+        var dst = std.testing.tmpDir(.{ .iterate = true });
+        defer dst.cleanup();
+        const slip = try makeStoreZip(gpa, "../evil.txt", "boom", 3, 0o100644 << 16);
+        defer gpa.free(slip);
+        var r = Reader.fixed(slip);
+        try std.testing.expectError(error.InvalidPath, importBody(gpa, io, stage.dir, dst.dir, .zip, null, &r, slip.len));
+    }
+
+    // macOS/Darwin (OS=19) symlink rejected
+    {
+        var dst = std.testing.tmpDir(.{ .iterate = true });
+        defer dst.cleanup();
+        const link = try makeStoreZip(gpa, "link", "/etc/passwd", 19, 0o120777 << 16);
+        defer gpa.free(link);
+        var r = Reader.fixed(link);
+        try std.testing.expectError(error.UnsupportedEntry, importBody(gpa, io, stage.dir, dst.dir, .zip, null, &r, link.len));
+    }
 }

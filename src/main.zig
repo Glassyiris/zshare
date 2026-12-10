@@ -285,6 +285,8 @@ fn rejected(response: *std.http.Client.Response, gpa: std.mem.Allocator) error{U
 
 test {
     _ = paths;
+    _ = protocol;
+    _ = server;
     _ = upload;
     _ = @import("retention.zig");
     _ = @import("view.zig");

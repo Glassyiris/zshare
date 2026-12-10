@@ -331,6 +331,7 @@
   function buildPairedRows(ops) {
     const rows = [];
     let i = 0;
+    let wordDiffBudget = 300;
     while (i < ops.length) {
       if (ops[i].type === 'eq') {
         rows.push({ kind: 'eq', left: ops[i], right: ops[i] });
@@ -346,7 +347,10 @@
         const l = dels[k] || null;
         const r = adds[k] || null;
         let words = null;
-        if (l && r) words = diffWords(l.text, r.text);
+        if (l && r && wordDiffBudget > 0) {
+          wordDiffBudget--;
+          words = diffWords(l.text, r.text);
+        }
         rows.push({ kind: 'change', left: l, right: r, words });
       }
     }
@@ -885,8 +889,10 @@
     if (event.key === 'Escape' && unlockBar && !unlockBar.hidden) {
       closeUnlock();
     } else if (event.key === 'w' && !event.metaKey && !event.ctrlKey && !event.altKey) {
-      const tag = event.target?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const target = event.target;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+      event.preventDefault();
       wrapLines = !wrapLines;
       updateToolbarState();
       renderComputedDiff();

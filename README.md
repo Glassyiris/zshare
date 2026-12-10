@@ -30,7 +30,7 @@
 | **Image Workbench** | Supports PNG / JPEG / GIF / SVG / WebP / AVIF / ICO / BMP, automatically displays dimensions and file size, with checkerboard / paper / dark backgrounds and `Fit` / `100%` zoom |
 | **Directories & HTML Reports** | Directory view supports instant filtering (`/`) and inline `README.md` rendering; fullscreen immersive HTML preview with same-share relative assets loaded normally under a sandboxed CSP |
 | **Inline Comments & Collaboration** | Google Docs-like experience: highlight text or multiple code lines to anchor a comment on the right; supports **± Suggest edit** inline red/green diffs and one-click **Apply suggestion / Replace** (automatically shifting downstream line anchors); uncommented pages stay centered, and the HTML comment drawer defaults to semi-transparent on hover |
-| **In-Page Editing, History & Diff** | Zero-modal in-page editing (`e`) tailored by file type: **Markdown** split live preview with formatting toolbar, **CSV/TSV** inline spreadsheet cell editing (`+ Row` / `+ Col`), **Code** synchronized line-number editor keeping comments visible, and **HTML source** sandboxed live split preview; **CLI `zshare update`** preserves URLs and comments; optimistic locking (`base_rev`), right-hand **History** drawer, standalone **Diff page (`?view=diff`)** with Split/Unified views, word-level highlights, revision pair / pasted-text comparison, and one-click **Restore**; optional **Owner-only** edit policy (browser secret or inline `edit_token` unlock) |
+| **In-Page Editing, History & Diff** | Zero-modal in-page editing (`e`) tailored by file type: **Markdown** split live preview with formatting toolbar, **CSV/TSV** inline spreadsheet cell editing (add/delete rows, add/rename columns), **Code** synchronized line-number editor keeping comments visible, and **HTML source** sandboxed live split preview; **CLI `zshare update`** preserves URLs and comments; optimistic locking (`base_rev`), right-hand **History** drawer, standalone **Diff page (`?view=diff`)** with Split/Unified views, word-level highlights, revision pair / pasted-text comparison, and one-click **Restore**; optional **Owner-only** edit policy (browser secret or inline `edit_token` unlock) |
 
 ## Quick Start
 
@@ -82,7 +82,7 @@ zig build -Dtarget=x86_64-linux-musl -Doptimize=ReleaseSafe
 
 - On success, stdout outputs a single line of JSON: `url` is the share directory, and `entry_url` is the entry file.
 - Default entry priority: explicit `--entry` → root `index.html` → root `README.md` → the sole file → share directory (if an explicit entry does not exist, the entire upload fails).
-- On-disk layout is `YYYY-MM-DD/UUID/<share-name>/<relative-path>` (date uses server UTC). Expiration markers (`.expires:at`) and comment logs (`.comments:v1.jsonl`) are stored in the same UUID directory and automatically removed during expiration cleanup.
+- On-disk layout is `YYYY-MM-DD/UUID/<share-name>/<relative-path>` (date uses server UTC). Expiration markers (`.expires:at`), edit policies (`.policy:v1.json`), revision snapshots (`.revisions:v1/`), and comment logs (`.comments:v1.jsonl`) are stored in the same UUID directory and automatically removed during expiration cleanup.
 
 ## Keyboard Shortcuts
 
@@ -140,6 +140,7 @@ zshare/
 | `ZSHARE_LISTEN` | `127.0.0.1:8080` (image: `0.0.0.0:8080`) | Backend listen address and port |
 | `ZSHARE_ALLOW_NON_LOOPBACK` | `0` (image: `1`) | `1` permits a non-loopback listener; `0` restricts it to loopback. Other values are rejected. |
 | `ZSHARE_DATA_DIR` | `./data` (image: `/data`) | Persistent data directory (exclusively writable by the service account) |
+| `ZSHARE_EDIT_TOKEN` | Empty | Edit token used by `zshare update` for `owner-only` shares (can also be passed via `--token`) |
 
 - Expiring shares (10 min / 1 hour / 1 day / 1 week / 30 days / 1 year / permanent) return `404` across all views, downloads, content assets, and comment APIs once expired; expired data is automatically cleaned up on startup and every 5 minutes in the background.
 - No extra domain required by default: content is served through `/raw/<date>/<uuid>/...` on the main site with a `sandbox allow-scripts` CSP (opaque origin, unable to call main-site APIs or read main-site pages). For stronger isolation, configure `ZSHARE_CONTENT_URL` on a separate host.
@@ -198,7 +199,7 @@ Base path: `/api/v1/shares/<date>/<uuid>/<name>/comments` (same-origin main site
 | Method & Path | Description |
 | --- | --- |
 | `GET .../comments?file=<rel>[&since=<seq>]` | Fetch file comments and latest `seq`; returns `204` if unchanged |
-| `POST .../comments` | Create a comment thread (supports `general`, `text` highlight, `lines` range anchors, and optional `suggestion`); returns `201` |
+| `POST .../comments` | Create a comment thread (supports `file`, `text` highlight, `lines` range anchors, and optional `suggestion`); returns `201` |
 | `POST .../comments/<thread_id>/replies` | Reply to a comment thread; returns `201` |
 | `POST .../comments/<thread_id>/apply` | Replace the anchored text/lines with the suggestion or comment body, saving a snapshot and shifting downstream line anchors |
 | `PATCH .../comments/<thread_id>` | Mark as resolved or reopen (`{"resolved": true\|false}`) |

@@ -2,6 +2,7 @@ const std = @import("std");
 const Io = std.Io;
 const Dir = Io.Dir;
 const paths = @import("paths.zig");
+const comments = @import("comments.zig");
 
 const log = std.log.scoped(.retention);
 
@@ -44,9 +45,9 @@ pub fn expired(io: Io, dir: Dir, marker_path: []const u8, now_ms: i64) !bool {
     return now_ms >= deadline_ms;
 }
 
-pub fn run(io: Io, data: Dir, retired: Dir) Io.Cancelable!void {
+pub fn run(io: Io, data: Dir, retired: Dir, locks: ?[]Io.Mutex) Io.Cancelable!void {
     while (true) {
-        sweep(io, data, retired, Io.Clock.real.now(io).toMilliseconds()) catch |err| {
+        sweep(io, data, retired, locks, Io.Clock.real.now(io).toMilliseconds()) catch |err| {
             if (err == error.Canceled) return error.Canceled;
             log.warn("expiration sweep failed: {s}", .{@errorName(err)});
         };
@@ -54,7 +55,7 @@ pub fn run(io: Io, data: Dir, retired: Dir) Io.Cancelable!void {
     }
 }
 
-fn sweep(io: Io, data: Dir, retired: Dir, now_ms: i64) !void {
+fn sweep(io: Io, data: Dir, retired: Dir, locks: ?[]Io.Mutex, now_ms: i64) !void {
     // ponytail: scan UUID directories every five minutes; index deadlines if stores get large.
     var days = data.iterate();
     while (try days.next(io)) |day_entry| {
@@ -75,6 +76,11 @@ fn sweep(io: Io, data: Dir, retired: Dir, now_ms: i64) !void {
                 continue;
             };
             if (!is_expired) continue;
+            // Acquire the share's shard lock before detaching so concurrent mutations finish cleanly.
+            const maybe_lock: ?*Io.Mutex = if (locks) |ls| &ls[comments.shardIndex(entry.name, ls.len)] else null;
+            if (maybe_lock) |l| try l.lock(io);
+            defer if (maybe_lock) |l| l.unlock(io);
+
             // Detach files and expiry metadata together before recursively deleting anything.
             var retired_buf: [10 + 1 + 36]u8 = undefined;
             const retired_name = std.fmt.bufPrint(&retired_buf, "{s}-{s}", .{ day_entry.name, entry.name }) catch unreachable;
@@ -117,7 +123,7 @@ test "deadline survives reopening and cleanup removes only expired shares" {
     try std.testing.expectEqual(@as(?i64, null), try deadline(io, tmp.dir, legacy ++ "/" ++ marker));
     try std.testing.expect(!try expired(io, tmp.dir, old ++ "/" ++ marker, 999));
     try std.testing.expect(try expired(io, tmp.dir, old ++ "/" ++ marker, 1000));
-    try sweep(io, tmp.dir, retired, 1000);
+    try sweep(io, tmp.dir, retired, null, 1000);
     try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, old, .{}));
     try std.testing.expectEqual(.directory, (try tmp.dir.statFile(io, live, .{})).kind);
     try std.testing.expectEqual(.directory, (try tmp.dir.statFile(io, legacy, .{})).kind);

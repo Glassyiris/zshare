@@ -226,10 +226,9 @@
 
   // ---------- API Layer ----------
   function buildQuery(extra) {
-    const params = new URLSearchParams();
-    params.set('file', commentFile);
-    if (extra?.since != null) params.set('since', String(extra.since));
-    return `${apiUrl}?${params.toString()}`;
+    const parts = [`file=${encodeURIComponent(commentFile)}`];
+    if (extra?.since != null) parts.push(`since=${encodeURIComponent(String(extra.since))}`);
+    return `${apiUrl}?${parts.join('&')}`;
   }
 
   async function apiRequest(url, options = {}) {
@@ -260,7 +259,7 @@
 
   async function fetchComments(silent = false) {
     try {
-      const data = await apiRequest(buildQuery(silent && state.seq > 0 ? { since: state.seq } : null), { method: 'GET' });
+      const data = await apiRequest(buildQuery(silent && state.initialSyncDone ? { since: state.seq } : null), { method: 'GET' });
       if (data.unchanged) return false;
       state.seq = data.seq || 0;
       state.threads = Array.isArray(data.threads) ? data.threads : [];

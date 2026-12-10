@@ -79,24 +79,25 @@ pub fn renderPage(
         const rm_encoded = try paths.encode(gpa, rm_rel);
         defer if (rm_encoded.ptr != rm_rel.ptr) gpa.free(rm_encoded);
 
-        if (root.openFile(io, rm_rel, .{ .follow_symlinks = false })) |file| {
+        if (root.openFile(io, rm_rel, .{ .follow_symlinks = false, .allow_directory = false })) |file| {
             defer file.close(io);
             var reader = file.reader(io, &.{});
-            const bytes = try reader.interface.readAlloc(gpa, @intCast(rm.size));
-            defer gpa.free(bytes);
-            if (std.unicode.utf8ValidateSlice(bytes)) {
-                try out.writeAll("<section class=\"readme-card\"><div class=\"readme-head\"><span class=\"readme-label\">" ++ html.icons.doc ++ "<span>");
-                try html.escape(out, rm.name);
-                try out.writeAll("</span></span><a class=\"readme-open\" href=\"");
-                try html.fileUrl(out, "", url_prefix, rm_encoded);
-                try out.writeAll("\">Open standalone →</a></div><article id=\"markdown\" data-raw-url=\"");
-                try html.fileUrl(out, site.content_base, url_prefix, rm_encoded);
-                try out.writeAll("\" data-share-prefix=\"");
-                try html.escape(out, url_prefix);
-                try out.writeAll("\"><noscript>Enable JavaScript for the sanitized Markdown preview.</noscript></article><textarea hidden id=\"markdown-input\">");
-                try html.escape(out, bytes);
-                try out.writeAll("</textarea></section>");
-            }
+            if (reader.interface.allocRemaining(gpa, .limited(types.text_limit))) |bytes| {
+                defer gpa.free(bytes);
+                if (std.unicode.utf8ValidateSlice(bytes)) {
+                    try out.writeAll("<section class=\"readme-card\"><div class=\"readme-head\"><span class=\"readme-label\">" ++ html.icons.doc ++ "<span>");
+                    try html.escape(out, rm.name);
+                    try out.writeAll("</span></span><a class=\"readme-open\" href=\"");
+                    try html.fileUrl(out, "", url_prefix, rm_encoded);
+                    try out.writeAll("\">Open standalone →</a></div><article id=\"markdown\" data-raw-url=\"");
+                    try html.fileUrl(out, site.content_base, url_prefix, rm_encoded);
+                    try out.writeAll("\" data-share-prefix=\"");
+                    try html.escape(out, url_prefix);
+                    try out.writeAll("\"><noscript>Enable JavaScript for the sanitized Markdown preview.</noscript></article><textarea hidden id=\"markdown-input\">");
+                    try html.escape(out, bytes);
+                    try out.writeAll("</textarea></section>");
+                }
+            } else |_| {}
         } else |_| {}
     }
     try out.writeAll("</section>");

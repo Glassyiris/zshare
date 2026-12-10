@@ -30,7 +30,7 @@
 | **图片工作台** | 支持 PNG / JPEG / GIF / SVG / WebP / AVIF / ICO / BMP，自动展示分辨率与体积，支持棋盘格 / 纸面 / 暗色背景与 `Fit` / `100%` 缩放 |
 | **目录与 HTML 报告** | 目录页支持即时过滤（`/`）并内联渲染 `README.md`；HTML 全屏沉浸预览，同分享相对资源正常加载且受沙箱 CSP 隔离 |
 | **划选评论与协作** | 类 Google Docs 体验：划选文字或代码多行后在右侧锚定添加评论，支持 **± Suggest edit（红删/绿增 Diff 建议修改）** 与 **一键应用 / 引用评论替换正文**（自动顺移后续代码行锚点）；无评论时正文居中，HTML 报告评论抽屉默认半透明、悬停变实 |
-| **页内更新、历史与 Diff** | 零弹窗页内编辑（`e`），按文件类型自适应工作台：**Markdown** 左右分栏实时预览 + 快捷格式栏、**CSV/TSV** 单元格点击内联编辑与增删行列、**代码** 同步行号编辑且保留右侧评论、**HTML 源码** 沙箱分栏实时预览；支持 **CLI `zshare update`** 原地更新并保留链接与评论；内置乐观锁、右侧 **History** 抽屉、**独立 Diff 对比页（`?view=diff`，支持 Split/Unified 视图、词级高亮、任意版本对/粘贴文本对比与直链分享）** 及一键 **Restore** 回滚；支持 **Owner-only** 权限策略（浏览器凭证或内联 `edit_token` 解锁） |
+| **页内更新、历史与 Diff** | 零弹窗页内编辑（`e`），按文件类型自适应工作台：**Markdown** 左右分栏实时预览 + 快捷格式栏、**CSV/TSV** 单元格点击内联编辑与增删行/新增重命名列、**代码** 同步行号编辑且保留右侧评论、**HTML 源码** 沙箱分栏实时预览；支持 **CLI `zshare update`** 原地更新并保留链接与评论；内置乐观锁、右侧 **History** 抽屉、**独立 Diff 对比页（`?view=diff`，支持 Split/Unified 视图、词级高亮、任意版本对/粘贴文本对比与直链分享）** 及一键 **Restore** 回滚；支持 **Owner-only** 权限策略（浏览器凭证或内联 `edit_token` 解锁） |
 
 ## 快速开始
 
@@ -82,7 +82,7 @@ zig build -Dtarget=x86_64-linux-musl -Doptimize=ReleaseSafe
 
 - 发布成功后 stdout 输出一行 JSON：`url` 为分享目录，`entry_url` 为入口文件。
 - 默认入口优先级：显式 `--entry` → 根目录 `index.html` → 根目录 `README.md` → 唯一文件 → 分享目录（显式入口不存在时整个上传失败）。
-- 落盘结构为 `YYYY-MM-DD/UUID/分享名/文件相对路径`（日期取服务端 UTC）；限时到期标记（`.expires:at`）与评论日志（`.comments:v1.jsonl`）存放于同 UUID 目录下，随过期清理自动删除。
+- 落盘结构为 `YYYY-MM-DD/UUID/分享名/文件相对路径`（日期取服务端 UTC）；限时到期标记（`.expires:at`）、权限策略（`.policy:v1.json`）、历史快照（`.revisions:v1/`）与评论日志（`.comments:v1.jsonl`）存放于同 UUID 目录下，随过期清理自动删除。
 
 ## 快捷键
 
@@ -140,6 +140,7 @@ zshare/
 | `ZSHARE_LISTEN` | `127.0.0.1:8080`（镜像：`0.0.0.0:8080`） | 后端监听地址与端口 |
 | `ZSHARE_ALLOW_NON_LOOPBACK` | `0`（镜像：`1`） | `1` 允许监听非回环地址；`0` 仅允许回环；其他值拒绝启动 |
 | `ZSHARE_DATA_DIR` | `./data`（镜像：`/data`） | 持久化数据目录（由服务账号独占写入） |
+| `ZSHARE_EDIT_TOKEN` | 空 | CLI 执行 `zshare update` 更新 `owner-only` 分享时的编辑令牌（也可通过 `--token` 指定） |
 
 - 限时分享（10 分钟 / 1 小时 / 1 天 / 1 周 / 30 天 / 1 年 / 永久）到期后所有视图、下载、内容资源与评论 API 均返回 `404`；服务启动时及每 5 分钟后台自动清理过期数据。
 - 默认无需额外域名：内容通过主站 `/raw/<日期>/<UUID>/...` 提供并附带 `sandbox allow-scripts` CSP（不透明 origin，无法调用主站 API 或读取主站页面）。如需更强隔离，可另设不同 host 的 `ZSHARE_CONTENT_URL`。
@@ -198,7 +199,7 @@ location / {
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET .../comments?file=<rel>[&since=<seq>]` | 读取文件评论与最新 `seq`；无变更返回 `204` |
-| `POST .../comments` | 创建评论线程（支持 `general`、`text` 划词、`lines` 行范围锚点及可选 `suggestion`），返回 `201` |
+| `POST .../comments` | 创建评论线程（支持 `file`、`text` 划词、`lines` 行范围锚点及可选 `suggestion`），返回 `201` |
 | `POST .../comments/<thread_id>/replies` | 回复评论线程，返回 `201` |
 | `POST .../comments/<thread_id>/apply` | 将评论或建议内容替换写入对应选区/行范围，自动保存快照、顺移后续代码行锚点并标记线程为已应用解决 |
 | `PATCH .../comments/<thread_id>` | 标记解决或重新打开（`{"resolved": true\|false}`） |

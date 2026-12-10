@@ -321,8 +321,9 @@
     function parseLineRange(hash) {
       const m = hash.match(/^#L(\d+)(?:-L(\d+))?$/);
       if (!m) return null;
-      const a = Number(m[1]);
-      const b = m[2] ? Number(m[2]) : a;
+      const maxLine = Math.max(1, effectiveLines);
+      const a = Math.max(1, Math.min(maxLine, Number(m[1])));
+      const b = m[2] ? Math.max(1, Math.min(maxLine, Number(m[2]))) : a;
       return [Math.min(a, b), Math.max(a, b)];
     }
 
@@ -489,24 +490,35 @@
     }
 
     while (i < len) {
-      // Skip fenced code blocks (``` or ~~~) at start of line
-      if (isAtLineStart(i)) {
-        const fenceMatch = markdown.slice(i).match(/^[ \t]{0,3}(`{3,}|~{3,})[^\n]*(?:\n|$)/);
+      const ch = markdown[i];
+      // Skip fenced code blocks (``` or ~~~) at start of line without slicing the whole remaining doc.
+      if (isAtLineStart(i) && (ch === '`' || ch === '~' || ch === ' ' || ch === '\t')) {
+        const lineEnd = markdown.indexOf('\n', i);
+        const lineSlice = markdown.slice(i, lineEnd === -1 ? len : lineEnd + 1);
+        const fenceMatch = lineSlice.match(/^[ \t]{0,3}(`{3,}|~{3,})/);
         if (fenceMatch) {
           const fenceChar = fenceMatch[1][0];
           const fenceLen = fenceMatch[1].length;
-          const closeRe = new RegExp(`\\n[ \\t]{0,3}${fenceChar}{${fenceLen},}[ \\t]*(?:\\n|$)`);
-          const afterOpen = i + fenceMatch[0].length;
-          const rest = markdown.slice(afterOpen);
-          const closeMatch = rest.match(closeRe);
-          const end = closeMatch ? afterOpen + closeMatch.index + closeMatch[0].length : len;
+          let pos = i + lineSlice.length;
+          let end = len;
+          while (pos < len) {
+            const nl = markdown.indexOf('\n', pos);
+            const nextPos = nl === -1 ? len : nl + 1;
+            const cur = markdown.slice(pos, nextPos);
+            const trimmed = cur.replace(/^[ \t]{0,3}/, '');
+            let run = 0;
+            while (run < trimmed.length && trimmed[run] === fenceChar) run++;
+            if (run >= fenceLen && /^[ \t\r\n]*$/.test(trimmed.slice(run))) {
+              end = nextPos;
+              break;
+            }
+            pos = nextPos;
+          }
           out += markdown.slice(i, end);
           i = end;
           continue;
         }
       }
-
-      const ch = markdown[i];
 
       // Skip inline backtick code spans
       if (ch === '`') {
@@ -1497,6 +1509,7 @@
       event.preventDefault();
       copyText(location.href, 'Link copied');
     } else if (event.key === 'w') {
+      if (document.body.classList.contains('diff-view')) return;
       if (source) {
         event.preventDefault();
         document.getElementById('wrap-source')?.click();

@@ -21,6 +21,7 @@ pub const max_comment_bytes: usize = 4096;
 pub const max_suggestion_bytes: usize = 8 * 1024;
 pub const max_exact_bytes: usize = 512;
 pub const max_context_bytes: usize = 96;
+pub const max_line_number: u32 = 1_000_000;
 
 pub const AnchorKind = enum { file, text, lines };
 
@@ -165,7 +166,7 @@ fn activeCount(items: anytype) usize {
     return count;
 }
 
-pub fn shardIndex(uuid: []const u8, comptime n: usize) usize {
+pub fn shardIndex(uuid: []const u8, n: usize) usize {
     var h: u32 = 2166136261;
     for (uuid) |c| {
         h ^= c;
@@ -246,7 +247,7 @@ fn validateAnchor(a: Anchor) error{InvalidAnchor}!Anchor {
         .lines => blk: {
             const s = a.line_start orelse return error.InvalidAnchor;
             const e = a.line_end orelse return error.InvalidAnchor;
-            if (s == 0 or e < s or e - s > 10_000) return error.InvalidAnchor;
+            if (s == 0 or e < s or e > max_line_number or e - s > 10_000) return error.InvalidAnchor;
             break :blk .{
                 .kind = .lines,
                 .line_start = s,
@@ -387,11 +388,15 @@ fn applyEvent(gpa: Allocator, store: *Store, ev: Event) !void {
                     if (other.anchor.kind != .lines) continue;
                     const ls = other.anchor.line_start orelse continue;
                     const le = other.anchor.line_end orelse continue;
+                    const max_u32: i64 = std.math.maxInt(u32);
                     if (ls > after) {
-                        const ns: i64 = @as(i64, ls) + delta;
-                        const ne: i64 = @as(i64, le) + delta;
-                        other.anchor.line_start = @intCast(@max(@as(i64, 1), ns));
-                        other.anchor.line_end = @intCast(@max(@as(i64, 1), ne));
+                        const ns: i64 = std.math.clamp(@as(i64, ls) + delta, @as(i64, 1), max_u32);
+                        const ne: i64 = std.math.clamp(@as(i64, le) + delta, ns, max_u32);
+                        other.anchor.line_start = @intCast(ns);
+                        other.anchor.line_end = @intCast(ne);
+                    } else if (le > after) {
+                        const ne: i64 = std.math.clamp(@as(i64, le) + delta, @as(i64, ls), max_u32);
+                        other.anchor.line_end = @intCast(ne);
                     }
                 }
             }
@@ -628,6 +633,7 @@ pub fn recordApplied(
 ) !u64 {
     if (!idValid(thread_id)) return error.InvalidInput;
     var store = try load(gpa, io, id_dir);
+    if (store.events >= max_events) return error.LimitExceeded;
     _ = store.findThread(thread_id) orelse return error.NotFound;
     const next_seq = store.seq + 1;
     try appendEvent(gpa, io, id_dir, .{
@@ -692,7 +698,6 @@ pub fn deleteCommentJson(
     const caller_hash = hashSecret(caller_secret) orelse return error.Forbidden;
 
     var store = try load(gpa, io, id_dir);
-    if (store.events >= max_events) return error.LimitExceeded;
     const thread = store.findThread(thread_id) orelse return error.NotFound;
 
     const owner_hash = findOwnerHash(thread, comment_id) orelse return error.NotFound;
@@ -802,4 +807,76 @@ test "comments lifecycle, secret hash auth, since=204, and truncated tail recove
     try std.testing.expectEqual(@as(usize, 1), after_parsed.threads.len);
     try std.testing.expect(after_parsed.threads[0].resolved);
     try std.testing.expectEqual(@as(usize, 0), after_parsed.threads[0].replies.len);
+}
+
+test "line anchor bounds, safe u32 shift clamping, spanning shift, and since=0 204" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    const io = std.testing.io;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "files", .fromMode(0o700));
+    var files_dir = try tmp.dir.openDir(io, "files", .{ .follow_symlinks = false });
+    defer files_dir.close(io);
+    try files_dir.writeFile(io, .{ .sub_path = "a.zig", .data = "l1\nl2\nl3\nl4\nl5\n" });
+
+    // Empty store with since=0 returns null (204 No Content).
+    try std.testing.expect((try listJson(gpa, io, tmp.dir, "a.zig", 0, null)) == null);
+
+    // Reject u32-max line anchors at ingestion.
+    try std.testing.expectError(error.InvalidAnchor, createThreadJson(gpa, io, tmp.dir, files_dir, null, 1000, .{
+        .file = "a.zig",
+        .author = "Evil",
+        .body = "overflow attempt",
+        .anchor = .{ .kind = .lines, .line_start = std.math.maxInt(u32), .line_end = std.math.maxInt(u32) },
+    }));
+
+    // Verify applyEvent clamps legacy out-of-range u32 shifts without panicking and shifts spanning anchors.
+    var store: Store = .{};
+    try applyEvent(gpa, &store, .{
+        .seq = 1,
+        .op = .thread,
+        .id = "t_1",
+        .file = "a.zig",
+        .author = "A",
+        .body = "base",
+        .anchor = .{ .kind = .lines, .line_start = 2, .line_end = 2 },
+        .ts = 1,
+    });
+    try applyEvent(gpa, &store, .{
+        .seq = 2,
+        .op = .thread,
+        .id = "t_span",
+        .file = "a.zig",
+        .author = "B",
+        .body = "spans line 2",
+        .anchor = .{ .kind = .lines, .line_start = 1, .line_end = 5 },
+        .ts = 2,
+    });
+    try applyEvent(gpa, &store, .{
+        .seq = 3,
+        .op = .thread,
+        .id = "t_max",
+        .file = "a.zig",
+        .author = "C",
+        .body = "legacy max",
+        .anchor = .{ .kind = .lines, .line_start = std.math.maxInt(u32), .line_end = std.math.maxInt(u32) },
+        .ts = 3,
+    });
+    try applyEvent(gpa, &store, .{
+        .seq = 4,
+        .op = .apply,
+        .thread_id = "t_1",
+        .file = "a.zig",
+        .author = "A",
+        .resolved = true,
+        .after_line = 2,
+        .line_delta = 3,
+        .ts = 4,
+    });
+    try std.testing.expectEqual(@as(?u32, 1), store.findThread("t_span").?.anchor.line_start);
+    try std.testing.expectEqual(@as(?u32, 8), store.findThread("t_span").?.anchor.line_end);
+    try std.testing.expectEqual(@as(?u32, std.math.maxInt(u32)), store.findThread("t_max").?.anchor.line_start);
 }

@@ -119,6 +119,7 @@
   }
 
   window.addEventListener('message', function (ev) {
+    if (window.parent === window || ev.source !== window.parent) return;
     var msg = ev.data;
     if (!msg || msg.type !== 'zshare-mermaid-render' || typeof msg.code !== 'string') return;
     queue = queue.then(async function () {
