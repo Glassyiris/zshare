@@ -14,6 +14,7 @@ pub fn build(b: *std.Build) void {
     const web_assets = .{
         .{ "paste_html", "web/pages/paste.html" },
         .{ "preview_frame_html", "web/pages/preview-frame.html" },
+        .{ "mermaid_frame_html", "web/pages/mermaid-frame.html" },
         .{ "view_css", "web/styles/view.css" },
         .{ "theme_js", "web/scripts/theme.js" },
         .{ "view_js", "web/scripts/view.js" },
@@ -32,6 +33,7 @@ pub fn build(b: *std.Build) void {
     const marked = b.dependency("marked", .{});
     const purify = b.dependency("purify", .{});
     const katex = b.dependency("katex", .{});
+    const mermaid = b.dependency("mermaid", .{});
     mod.addAnonymousImport("highlight_js", .{ .root_source_file = highlight.path("highlight.min.js") });
     mod.addAnonymousImport("highlight_css", .{ .root_source_file = highlight.path("styles/github.min.css") });
     mod.addAnonymousImport("highlight_dark_css", .{ .root_source_file = highlight.path("styles/github-dark.min.css") });
@@ -41,6 +43,7 @@ pub fn build(b: *std.Build) void {
     mod.addAnonymousImport("purify_js", .{ .root_source_file = purify.path("dist/purify.min.js") });
     mod.addAnonymousImport("katex_js", .{ .root_source_file = katex.path("dist/katex.min.js") });
     mod.addAnonymousImport("katex_css", .{ .root_source_file = katex.path("dist/katex.min.css") });
+    mod.addAnonymousImport("mermaid_js", .{ .root_source_file = mermaid.path("dist/mermaid.min.js") });
     const katex_fonts = .{
         "KaTeX_AMS-Regular.woff2",
         "KaTeX_Caligraphic-Bold.woff2",
@@ -75,6 +78,7 @@ pub fn build(b: *std.Build) void {
     install.dependOn(&b.addInstallFile(marked.path("LICENSE.md"), "share/licenses/zshare/marked.txt").step);
     install.dependOn(&b.addInstallFile(purify.path("LICENSE"), "share/licenses/zshare/DOMPurify.txt").step);
     install.dependOn(&b.addInstallFile(katex.path("LICENSE"), "share/licenses/zshare/katex.txt").step);
+    install.dependOn(&b.addInstallFile(mermaid.path("LICENSE"), "share/licenses/zshare/mermaid.txt").step);
 
     const run = b.addRunArtifact(exe);
     run.addPassthruArgs();

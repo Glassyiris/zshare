@@ -166,7 +166,7 @@ fn route(state: *State, req: *Request, gpa: Allocator) !void {
     }
     if (req.head.method != .GET and req.head.method != .HEAD) return methodNotAllowed(req, "GET, HEAD");
     if (from_main and eq(route_path, "/")) return view.home(req);
-    if (from_main and try view.asset(req, req.head.target)) return;
+    if (from_main and try view.asset(req, gpa, req.head.target, state.main_origin.url)) return;
 
     // An external content host serves shares at the root; otherwise they live under {main}/raw.
     const content_path: ?[]const u8 = if (from_content)

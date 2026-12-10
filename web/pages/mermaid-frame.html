@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mermaid Sandbox</title>
+<script src="/_zshare/mermaid.js"></script>
+</head>
+<body>
+<div id="stage"></div>
+<script>
+(function () {
+  'use strict';
+  var font = '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif';
+  var themes = {
+    light: {
+      darkMode: false,
+      background: 'transparent',
+      primaryColor: '#f6efe6',
+      primaryTextColor: '#1f1d1a',
+      primaryBorderColor: '#cfc3b2',
+      secondaryColor: '#f0ece4',
+      secondaryTextColor: '#1f1d1a',
+      secondaryBorderColor: '#d9cfc0',
+      tertiaryColor: '#faf6ef',
+      tertiaryTextColor: '#1f1d1a',
+      tertiaryBorderColor: '#d9cfc0',
+      lineColor: '#7a7064',
+      textColor: '#1f1d1a',
+      mainBkg: '#f6efe6',
+      nodeBorder: '#cfc3b2',
+      clusterBkg: '#f7f4ee',
+      clusterBorder: '#d9cfc0',
+      edgeLabelBackground: '#ffffff',
+      actorBkg: '#f6efe6',
+      actorBorder: '#c9bcae',
+      actorTextColor: '#1f1d1a',
+      signalColor: '#5c5449',
+      signalTextColor: '#1f1d1a',
+      noteBkgColor: '#fdf4e3',
+      noteBorderColor: '#e2c58a',
+      noteTextColor: '#1f1d1a',
+      labelBoxBkgColor: '#fbf9f5',
+      labelBoxBorderColor: '#d9cfc0',
+      fontFamily: font,
+      fontSize: '14px'
+    },
+    dark: {
+      darkMode: true,
+      background: 'transparent',
+      primaryColor: '#2a2621',
+      primaryTextColor: '#ede8df',
+      primaryBorderColor: '#574d42',
+      secondaryColor: '#24211d',
+      secondaryTextColor: '#ede8df',
+      secondaryBorderColor: '#494138',
+      tertiaryColor: '#221f1b',
+      tertiaryTextColor: '#ede8df',
+      tertiaryBorderColor: '#494138',
+      lineColor: '#a89d90',
+      textColor: '#ede8df',
+      mainBkg: '#2a2621',
+      nodeBorder: '#574d42',
+      clusterBkg: '#221f1b',
+      clusterBorder: '#494138',
+      edgeLabelBackground: '#1c1a17',
+      actorBkg: '#2a2621',
+      actorBorder: '#574d42',
+      actorTextColor: '#ede8df',
+      signalColor: '#c4b9ab',
+      signalTextColor: '#ede8df',
+      noteBkgColor: '#312a1f',
+      noteBorderColor: '#7b633c',
+      noteTextColor: '#ede8df',
+      labelBoxBkgColor: '#24211d',
+      labelBoxBorderColor: '#494138',
+      fontFamily: font,
+      fontSize: '14px'
+    }
+  };
+
+  var activeTheme = null;
+  var seq = 0;
+  var queue = Promise.resolve();
+  var stage = document.getElementById('stage');
+
+  function ensureTheme(mode) {
+    var key = mode === 'dark' ? 'dark' : 'light';
+    if (activeTheme === key) return;
+    activeTheme = key;
+    window.mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: 'strict',
+      theme: 'base',
+      themeVariables: themes[key],
+      htmlLabels: false,
+      flowchart: { htmlLabels: false, useMaxWidth: false },
+      class: { htmlLabels: false },
+      sequence: { useMaxWidth: false },
+      gantt: { useMaxWidth: false },
+      suppressErrorRendering: true
+    });
+  }
+
+  function serializeSvg(svgMarkup) {
+    stage.innerHTML = svgMarkup;
+    var svg = stage.querySelector('svg');
+    if (!svg) throw new Error('Mermaid produced no SVG');
+    svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    svg.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
+    var vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+    var w = vb.length === 4 && vb[2] > 0 ? Math.ceil(vb[2]) : Math.ceil(svg.getBoundingClientRect().width || 640);
+    var h = vb.length === 4 && vb[3] > 0 ? Math.ceil(vb[3]) : Math.ceil(svg.getBoundingClientRect().height || 320);
+    svg.setAttribute('width', String(w));
+    svg.setAttribute('height', String(h));
+    svg.removeAttribute('style');
+    var xml = new XMLSerializer().serializeToString(svg);
+    stage.innerHTML = '';
+    return { svg: xml, width: w, height: h };
+  }
+
+  window.addEventListener('message', function (ev) {
+    var msg = ev.data;
+    if (!msg || msg.type !== 'zshare-mermaid-render' || typeof msg.code !== 'string') return;
+    queue = queue.then(async function () {
+      try {
+        if (!window.mermaid) throw new Error('Mermaid failed to load');
+        ensureTheme(msg.theme);
+        var id = 'zmermaid-' + (++seq);
+        var rendered = await window.mermaid.render(id, msg.code);
+        var result = serializeSvg(rendered.svg);
+        window.parent.postMessage({
+          type: 'zshare-mermaid-result',
+          reqId: msg.reqId,
+          svg: result.svg,
+          width: result.width,
+          height: result.height
+        }, '*');
+      } catch (err) {
+        stage.innerHTML = '';
+        window.parent.postMessage({
+          type: 'zshare-mermaid-error',
+          reqId: msg.reqId,
+          error: (err && err.message) ? String(err.message) : 'Invalid Mermaid syntax'
+        }, '*');
+      }
+    });
+  });
+
+  window.parent.postMessage({ type: 'zshare-mermaid-ready' }, '*');
+})();
+</script>
+</body>
+</html>

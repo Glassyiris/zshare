@@ -46,6 +46,7 @@ const assets = .{
     .{ "paste.js", "text/javascript; charset=utf-8", @embedFile("paste_js") },
     .{ "marked.js", "text/javascript; charset=utf-8", @embedFile("marked_js") },
     .{ "purify.js", "text/javascript; charset=utf-8", @embedFile("purify_js") },
+    .{ "mermaid.js", "text/javascript; charset=utf-8", @embedFile("mermaid_js") },
     .{ "katex.js", "text/javascript; charset=utf-8", @embedFile("katex_js") },
     .{ "katex.css", "text/css; charset=utf-8", @embedFile("katex_css") },
     .{ "fonts/KaTeX_AMS-Regular.woff2", "font/woff2", @embedFile("katex_font_KaTeX_AMS-Regular.woff2") },
@@ -81,7 +82,7 @@ const preview_frame_csp: Header = .{
     .value = "sandbox allow-scripts; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; script-src 'sha256-tnlffmiynBy1r83CB12tZbOuy+jZ1O1WQi114WJmFfU='; style-src 'unsafe-inline'; img-src data:; font-src data:",
 };
 
-pub fn asset(req: *Request, target: []const u8) !bool {
+pub fn asset(req: *Request, gpa: Allocator, target: []const u8, main_origin: []const u8) !bool {
     const path = std.mem.sliceTo(target, '?');
     if (std.mem.eql(u8, path, types.asset_prefix ++ "preview-frame.html")) {
         if (try reading(req)) {
@@ -91,6 +92,25 @@ pub fn asset(req: *Request, target: []const u8) !bool {
                     html_mime,
                     .{ .name = "x-content-type-options", .value = "nosniff" },
                     preview_frame_csp,
+                },
+            });
+        }
+        return true;
+    }
+    if (std.mem.eql(u8, path, types.asset_prefix ++ "mermaid-frame.html")) {
+        if (try reading(req)) {
+            const csp = try std.fmt.allocPrint(
+                gpa,
+                "sandbox allow-scripts; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors {s}; script-src {s}{s}mermaid.js 'sha256-Gzl6hl97Sb4tRIYpIezt7MJGCPrYSfxGHX/KO0bRuNQ='; style-src 'unsafe-inline'; img-src data:; font-src data:",
+                .{ main_origin, main_origin, types.asset_prefix },
+            );
+            defer gpa.free(csp);
+            try req.respond(@embedFile("mermaid_frame_html"), .{
+                .keep_alive = false,
+                .extra_headers = &.{
+                    html_mime,
+                    .{ .name = "x-content-type-options", .value = "nosniff" },
+                    .{ .name = "content-security-policy", .value = csp },
                 },
             });
         }
@@ -170,8 +190,8 @@ pub fn show(
     // Allow connect-src solely to main_origin for same-origin comments API; sandboxed HTML iframes remain opaque-origin.
     const csp = try std.fmt.allocPrint(
         gpa,
-        "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; connect-src {s}; script-src {s}{s}; style-src {s}{s}; font-src {s}{s}; img-src {s}{s} {s}{s} data:; frame-src {s}{s} {s}{s}preview-frame.html",
-        .{ site.main_origin, site.main_origin, types.asset_prefix, site.main_origin, types.asset_prefix, site.main_origin, types.asset_prefix, site.main_origin, types.asset_prefix, site.content_base, url_prefix, site.content_base, url_prefix, site.main_origin, types.asset_prefix },
+        "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; connect-src {s}; script-src {s}{s}; style-src {s}{s}; font-src {s}{s}; img-src {s}{s} {s}{s} data:; frame-src {s}{s} {s}{s}preview-frame.html {s}{s}mermaid-frame.html",
+        .{ site.main_origin, site.main_origin, types.asset_prefix, site.main_origin, types.asset_prefix, site.main_origin, types.asset_prefix, site.main_origin, types.asset_prefix, site.content_base, url_prefix, site.content_base, url_prefix, site.main_origin, types.asset_prefix, site.main_origin, types.asset_prefix },
     );
     defer gpa.free(csp);
     const headers = private(2, .{ html_mime, .{ .name = "content-security-policy", .value = csp } });

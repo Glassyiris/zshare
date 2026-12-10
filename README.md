@@ -24,7 +24,7 @@
 | --- | --- |
 | **Home Workbench** | Online paste for Markdown / code / plain text / HTML (auto-detects format, `Ctrl/⌘ + Enter` to publish) and full-page drag-and-drop upload for single files or `.zip` / `.tar` / `.tar.gz` archives |
 | **Warm Paper & Dark Theme** | Warm-paper reading surface by default with one-key toggle to warm charcoal dark mode (`t`), unified concentric radii, and distraction-free typography |
-| **Markdown Reports** | Client-side sanitized rendering with `marked` + `DOMPurify`; embedded offline **KaTeX** for inline `$...$`, display `$$...$$`, and fenced `math` LaTeX equations; supports GFM tables, task lists, footnotes, admonitions, syntax highlighting with copy buttons, table of contents outline, wide view, font size controls, presentation mode, and image lightbox |
+| **Markdown Reports** | Client-side sanitized rendering with `marked` + `DOMPurify`; embedded offline **KaTeX** (inline `$...$`, display `$$...$$`, and fenced `math` equations) and on-demand sandboxed **Mermaid** diagrams (warm light/dark palettes, source toggle, and lightbox zoom); supports GFM tables, task lists, footnotes, admonitions, syntax highlighting with copy buttons, table of contents outline, wide view, font size controls, presentation mode, and image lightbox |
 | **Source Code Preview** | Built-in `highlight.js` (including Zig, Dockerfile, and more) with a seamless line-number gutter, `Wrap` toggle, `Copy code`, and drag-select or `Shift + Click` to generate `#L10-L25` anchor links |
 | **CSV / TSV Tables** | Full RFC 4180 parsing with sticky headers and row numbers, click-to-sort (numeric/text), live filtering (`/`), cell wrapping toggle, one-click copy as TSV, chunked loading for large tables, and `Preview / Source` switching |
 | **Image Workbench** | Supports PNG / JPEG / GIF / SVG / WebP / AVIF / ICO / BMP, automatically displays dimensions and file size, with checkerboard / paper / dark backgrounds and `Fit` / `100%` zoom |
@@ -52,7 +52,7 @@ Only pushing a new `v*` Git tag builds and publishes the `linux/amd64` and `linu
 
 ### From source
 
-Only requires **Zig 0.17.1**, with **zero system C dynamic library dependencies and no `pkg-config`**. During the build, pinned versions of `marked`, `DOMPurify`, `highlight.js`, and `KaTeX` are automatically fetched and embedded into a single binary.
+Only requires **Zig 0.17.1**, with **zero system C dynamic library dependencies and no `pkg-config`**. During the build, pinned versions of `marked`, `DOMPurify`, `highlight.js`, `KaTeX`, and `Mermaid` are automatically fetched and embedded into a single binary.
 
 ```sh
 # 1. Build and test
@@ -118,7 +118,7 @@ zshare/
 │   └── protocol.zig      # Request headers, MIME detection, and Origin parsing
 └── web/                  # Frontend static assets (zero frameworks, no build step)
     ├── icon.svg          # Brand vector icon and favicon
-    ├── pages/            # Home workbench (paste.html) and HTML live preview sandbox (preview-frame.html)
+    ├── pages/            # Home workbench (paste.html), HTML live preview sandbox (preview-frame.html), and Mermaid sandbox (mermaid-frame.html)
     ├── styles/           # Warm paper / warm charcoal dark stylesheet (view.css)
     └── scripts/          # Theme, viewer, polymorphic editor (editor.js), standalone diff (diff.js), comments, and paste scripts
 ```

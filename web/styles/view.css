@@ -1232,6 +1232,78 @@ textarea:focus-visible {
   font-size: 0.88em;
 }
 
+/* Sandboxed Mermaid Diagram Cards */
+.mermaid-sandbox-frame {
+  position: fixed;
+  left: -9999px;
+  top: 0;
+  width: 1400px;
+  height: 900px;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.mermaid-card {
+  margin: 1.45em 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--paper);
+  overflow: hidden;
+}
+
+.mermaid-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.mermaid-stage {
+  padding: 1.25rem 1rem;
+  overflow-x: auto;
+  text-align: center;
+  background: var(--paper);
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+:is(article#markdown, .md-live-article) .mermaid-stage img.mermaid-svg-img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+  border: 0;
+  border-radius: 0;
+  cursor: zoom-in;
+}
+
+.mermaid-status {
+  margin: 0.5rem 0 !important;
+  font-size: 0.84rem;
+  color: var(--muted) !important;
+}
+
+.mermaid-error {
+  margin: 0 !important;
+  padding: 0.65rem 0.85rem;
+  border-radius: var(--radius-sm);
+  background: var(--caution-bg);
+  color: var(--caution) !important;
+  font: 12.5px/1.55 var(--font-mono);
+  text-align: left;
+  white-space: pre-wrap;
+}
+
+.mermaid-source {
+  border-top: 1px solid var(--border);
+  background: var(--code-bg);
+}
+
+.mermaid-source pre {
+  margin: 0;
+  padding: 0.95rem 1.15rem;
+}
+
 /* ---------- Zen / Presentation Mode ---------- */
 
 :root[data-zen="1"] .topbar,
@@ -4466,10 +4538,16 @@ mark.diff-word-add {
   }
 
   .code-block,
+  .mermaid-card,
   .table-wrap,
   .admonition,
   .math-block,
   article#markdown img {
     break-inside: avoid;
+  }
+
+  .mermaid-card-head,
+  .mermaid-sandbox-frame {
+    display: none !important;
   }
 }

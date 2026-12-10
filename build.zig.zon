@@ -52,6 +52,10 @@
             .url = "https://registry.npmjs.org/katex/-/katex-0.16.22.tgz",
             .hash = "N-V-__8AAJPKPABsfpK5VMJRJdYmsTNtsrhEUbLJXSKS48Ki",
         },
+        .mermaid = .{
+            .url = "https://registry.npmjs.org/mermaid/-/mermaid-11.12.0.tgz",
+            .hash = "N-V-__8AAEgc8APX-pfIDbi27WD0SSqVJYCQmg4j5ZDdvdnP",
+        },
     },
     // Specifies the set of files and directories that are included in this package.
     // Only files and directories listed here are included in the `hash` that

@@ -67,10 +67,18 @@
     btn.addEventListener('click', () => copyText(location.href, 'Link copied'));
   }
 
+  const mermaidCache = new Map();
+  let mermaidFrame = null;
+  let mermaidReady = false;
+  let mermaidReqSeq = 0;
+  const mermaidPending = new Map();
+  const mermaidQueue = [];
+
   function handleThemeToggle() {
     if (!prefs) return;
     const next = prefs.toggleTheme();
     showToast(next === 'dark' ? 'Dark warm charcoal theme' : 'Warm white paper theme');
+    refreshAllMermaidDiagrams();
   }
 
   document.getElementById('theme-toggle')?.addEventListener('click', handleThemeToggle);
@@ -620,6 +628,188 @@
     return { text: out, entries };
   }
 
+  // ---------- Sandboxed On-Demand Mermaid Renderer ----------
+  function getActiveTheme() {
+    const explicit = document.documentElement.dataset.theme;
+    if (explicit === 'dark' || explicit === 'light') return explicit;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+
+  function svgToDataUrl(svgXml) {
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgXml)}`;
+  }
+
+  function ensureMermaidFrame() {
+    if (mermaidFrame) return;
+    const frame = document.createElement('iframe');
+    frame.className = 'mermaid-sandbox-frame';
+    frame.setAttribute('sandbox', 'allow-scripts');
+    frame.setAttribute('referrerpolicy', 'no-referrer');
+    frame.setAttribute('aria-hidden', 'true');
+    frame.tabIndex = -1;
+    frame.src = '/_zshare/mermaid-frame.html';
+    window.addEventListener('message', ev => {
+      if (!mermaidFrame || ev.source !== mermaidFrame.contentWindow) return;
+      const msg = ev.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'zshare-mermaid-ready') {
+        mermaidReady = true;
+        while (mermaidQueue.length) {
+          const job = mermaidQueue.shift();
+          mermaidFrame.contentWindow?.postMessage(job, '*');
+        }
+      } else if (msg.type === 'zshare-mermaid-result') {
+        const p = mermaidPending.get(msg.reqId);
+        if (p) {
+          mermaidPending.delete(msg.reqId);
+          p.resolve({ svg: msg.svg, width: msg.width, height: msg.height });
+        }
+      } else if (msg.type === 'zshare-mermaid-error') {
+        const p = mermaidPending.get(msg.reqId);
+        if (p) {
+          mermaidPending.delete(msg.reqId);
+          p.reject(new Error(msg.error || 'Invalid Mermaid diagram'));
+        }
+      }
+    });
+    document.body.append(frame);
+    mermaidFrame = frame;
+  }
+
+  function renderMermaidSvg(code, theme) {
+    const key = `${theme}\0${code}`;
+    if (mermaidCache.has(key)) return Promise.resolve(mermaidCache.get(key));
+    ensureMermaidFrame();
+    const reqId = ++mermaidReqSeq;
+    return new Promise((resolve, reject) => {
+      mermaidPending.set(reqId, {
+        resolve(res) {
+          mermaidCache.set(key, res);
+          resolve(res);
+        },
+        reject,
+      });
+      const payload = { type: 'zshare-mermaid-render', reqId, code, theme };
+      if (mermaidReady && mermaidFrame?.contentWindow) {
+        mermaidFrame.contentWindow.postMessage(payload, '*');
+      } else {
+        mermaidQueue.push(payload);
+      }
+    });
+  }
+
+  function mountMermaidCard(pre, rawText) {
+    const code = rawText.trim();
+    const card = document.createElement('div');
+    card.className = 'mermaid-card';
+    card._mermaidCode = code;
+
+    const head = document.createElement('div');
+    head.className = 'code-block-head mermaid-card-head';
+    head.dataset.commentIgnore = '1';
+
+    const label = document.createElement('span');
+    label.textContent = 'mermaid';
+
+    const actions = document.createElement('div');
+    actions.className = 'mermaid-card-actions';
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'code-copy-btn';
+    toggleBtn.textContent = 'Source';
+
+    const zoomBtn = document.createElement('button');
+    zoomBtn.type = 'button';
+    zoomBtn.className = 'code-copy-btn';
+    zoomBtn.textContent = 'Zoom';
+    zoomBtn.hidden = true;
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'code-copy-btn';
+    copyBtn.textContent = 'Copy';
+    copyBtn.addEventListener('click', async () => {
+      if (await copyText(rawText, 'Mermaid source copied')) {
+        copyBtn.textContent = 'Copied';
+        setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1500);
+      }
+    });
+
+    actions.append(toggleBtn, zoomBtn, copyBtn);
+    head.append(label, actions);
+
+    const stage = document.createElement('div');
+    stage.className = 'mermaid-stage';
+    const loading = document.createElement('p');
+    loading.className = 'mermaid-status';
+    loading.textContent = 'Rendering diagram…';
+    stage.append(loading);
+
+    const sourceWrap = document.createElement('div');
+    sourceWrap.className = 'mermaid-source';
+    sourceWrap.hidden = true;
+
+    let showingSource = false;
+    toggleBtn.addEventListener('click', () => {
+      showingSource = !showingSource;
+      stage.hidden = showingSource;
+      sourceWrap.hidden = !showingSource;
+      toggleBtn.textContent = showingSource ? 'Diagram' : 'Source';
+    });
+
+    function openDiagramLightbox(srcUrl) {
+      if (!lightbox || !lightboxImg) return;
+      lightboxImg.src = srcUrl;
+      lightboxImg.alt = 'Mermaid diagram';
+      if (lightboxCaption) lightboxCaption.textContent = 'Mermaid diagram';
+      lightbox.showModal();
+    }
+
+    let renderGen = 0;
+    card._renderMermaid = () => {
+      const gen = ++renderGen;
+      const theme = getActiveTheme();
+      renderMermaidSvg(code, theme).then(res => {
+        if (gen !== renderGen || !card.isConnected) return;
+        const srcUrl = svgToDataUrl(res.svg);
+        const img = document.createElement('img');
+        img.className = 'mermaid-svg-img';
+        img.alt = 'Mermaid diagram';
+        img.width = res.width;
+        img.height = res.height;
+        img.src = srcUrl;
+        img.addEventListener('click', () => openDiagramLightbox(srcUrl));
+        stage.replaceChildren(img);
+        zoomBtn.hidden = false;
+        zoomBtn.onclick = () => openDiagramLightbox(srcUrl);
+      }).catch(err => {
+        if (gen !== renderGen || !card.isConnected) return;
+        zoomBtn.hidden = true;
+        const errBox = document.createElement('p');
+        errBox.className = 'mermaid-error';
+        errBox.textContent = `Mermaid syntax error: ${err.message}`;
+        stage.replaceChildren(errBox);
+        sourceWrap.hidden = false;
+      });
+    };
+
+    pre.replaceWith(card);
+    sourceWrap.append(pre);
+    card.append(head, stage, sourceWrap);
+    card._renderMermaid();
+  }
+
+  function refreshAllMermaidDiagrams() {
+    for (const card of document.querySelectorAll('.mermaid-card')) {
+      card._renderMermaid?.();
+    }
+  }
+
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => {
+    if (!document.documentElement.dataset.theme) refreshAllMermaidDiagrams();
+  });
+
   function renderKatexSafe(tex, el, displayMode) {
     if (!window.katex) {
       el.textContent = displayMode ? `$$${tex}$$` : `$${tex}$`;
@@ -800,6 +990,10 @@
       if (!code) continue;
       const rawText = code.textContent;
       const language = [...code.classList].find(name => name.startsWith('language-'))?.slice(9) || '';
+      if (language === 'mermaid') {
+        mountMermaidCard(pre, rawText);
+        continue;
+      }
       if (window.katex && (language === 'math' || language === 'latex' || language === 'tex')) {
         const block = document.createElement('div');
         block.className = 'math-block';
